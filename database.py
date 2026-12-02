@@ -1,0 +1,337 @@
+import os
+import shutil
+import sqlite3
+import unicodedata
+from datetime import datetime, date
+from typing import Optional, Dict, Any, List, Tuple
+
+DB_PATH = os.getenv("DB_PATH", "data/controle_ferias.db")
+BACKUP_DIR = os.getenv("BACKUP_DIR", "backups")
+
+
+def get_connection() -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS funcionarios (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chave_unica TEXT UNIQUE NOT NULL,
+        matricula TEXT,
+        nome TEXT NOT NULL,
+        cargo_setor TEXT,
+        data_admissao TEXT,
+        periodo_aquisitivo_inicio TEXT,
+        periodo_aquisitivo_fim TEXT,
+        periodo_concessivo_inicio TEXT,
+        data_vencimento TEXT,
+        status_ferias TEXT DEFAULT 'Não Programada',
+        observacoes TEXT DEFAULT '',
+        conferencia_manual INTEGER DEFAULT 0,
+        motivo_conferencia TEXT DEFAULT '',
+        google_event_id TEXT,
+        ativo INTEGER DEFAULT 1,
+        criado_em TEXT NOT NULL,
+        atualizado_em TEXT NOT NULL
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS historico_alertas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        funcionario_id INTEGER NOT NULL,
+        data_vencimento_ref TEXT NOT NULL,
+        tipo_alerta TEXT NOT NULL,
+        canal TEXT NOT NULL,
+        destinatario TEXT,
+        enviado_em TEXT NOT NULL,
+        detalhes TEXT,
+        UNIQUE(funcionario_id, data_vencimento_ref, tipo_alerta, canal),
+        FOREIGN KEY(funcionario_id) REFERENCES funcionarios(id)
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS historico_alteracoes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        funcionario_id INTEGER NOT NULL,
+        campo TEXT NOT NULL,
+        valor_anterior TEXT,
+        valor_novo TEXT,
+        origem TEXT NOT NULL,
+        alterado_em TEXT NOT NULL,
+        FOREIGN KEY(funcionario_id) REFERENCES funcionarios(id)
+    )
+    """)
+
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS logs_importacao (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        arquivo_nome TEXT NOT NULL,
+        total_lidos INTEGER DEFAULT 0,
+        novos INTEGER DEFAULT 0,
+        atualizados INTEGER DEFAULT 0,
+        pendentes_conferencia INTEGER DEFAULT 0,
+        backup_gerado TEXT,
+        importado_em TEXT NOT NULL
+    )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+def criar_backup(motivo: str = "manual") -> Optional[str]:
+    if not os.path.exists(DB_PATH):
+        return None
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest = os.path.join(BACKUP_DIR, f"backup_{motivo}_{ts}.db")
+    shutil.copy2(DB_PATH, dest)
+    return dest
+
+
+def normalizar_texto(texto: str) -> str:
+    if not texto:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", texto.strip().upper())
+    sem_acento = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(sem_acento.split())
+
+
+def gerar_chave_unica(nome: str, data_admissao: Optional[str], matricula: Optional[str] = None) -> str:
+    if matricula and matricula.strip():
+        return f"MAT:{matricula.strip()}"
+    nome_norm = normalizar_texto(nome)
+    adm = (data_admissao or "SEM_ADM").strip()
+    return f"NOME:{nome_norm}|ADM:{adm}"
+
+
+def registrar_alteracao(cur: sqlite3.Cursor, func_id: int, campo: str, ant: Any, novo: Any, origem: str) -> None:
+    if str(ant or "") != str(novo or ""):
+        cur.execute("""
+            INSERT INTO historico_alteracoes (funcionario_id, campo, valor_anterior, valor_novo, origem, alterado_em)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (func_id, campo, str(ant or ""), str(novo or ""), origem, datetime.now().isoformat()))
+
+
+def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome: str) -> Dict[str, Any]:
+    init_db()
+    backup_path = criar_backup("pre_importacao")
+    conn = get_connection()
+    cur = conn.cursor()
+    agora = datetime.now().isoformat()
+
+    novos = 0
+    atualizados = 0
+    pendentes = 0
+    ids_afetados_agenda: List[int] = []
+
+    for reg in registros:
+        nome = reg.get("nome", "").strip()
+        if not nome:
+            continue
+        matricula = reg.get("matricula")
+        data_adm = reg.get("data_admissao")
+        chave = gerar_chave_unica(nome, data_adm, matricula)
+
+        if reg.get("conferencia_manual"):
+            pendentes += 1
+
+        cur.execute("SELECT * FROM funcionarios WHERE chave_unica = ?", (chave,))
+        existente = cur.fetchone()
+
+        if not existente:
+            cur.execute("""
+                INSERT INTO funcionarios (
+                    chave_unica, matricula, nome, cargo_setor, data_admissao,
+                    periodo_aquisitivo_inicio, periodo_aquisitivo_fim,
+                    periodo_concessivo_inicio, data_vencimento,
+                    conferencia_manual, motivo_conferencia, ativo, criado_em, atualizado_em
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            """, (
+                chave,
+                matricula,
+                nome,
+                reg.get("cargo_setor"),
+                data_adm,
+                reg.get("periodo_aquisitivo_inicio"),
+                reg.get("periodo_aquisitivo_fim"),
+                reg.get("periodo_concessivo_inicio"),
+                reg.get("data_vencimento"),
+                1 if reg.get("conferencia_manual") else 0,
+                reg.get("motivo_conferencia", ""),
+                agora,
+                agora,
+            ))
+            func_id = cur.lastrowid
+            novos += 1
+            if reg.get("data_vencimento"):
+                ids_afetados_agenda.append(func_id)
+        else:
+            func_id = existente["id"]
+            campos_monitorados = [
+                "nome", "matricula", "cargo_setor", "data_admissao",
+                "periodo_aquisitivo_inicio", "periodo_aquisitivo_fim",
+                "periodo_concessivo_inicio", "data_vencimento"
+            ]
+            houve_mudanca = False
+            mudou_vencimento = False
+
+            for campo in campos_monitorados:
+                novo_val = reg.get(campo)
+                ant_val = existente[campo]
+                if novo_val and str(novo_val) != str(ant_val or ""):
+                    registrar_alteracao(cur, func_id, campo, ant_val, novo_val, f"PDF: {arquivo_nome}")
+                    houve_mudanca = True
+                    if campo == "data_vencimento":
+                        mudou_vencimento = True
+
+            cur.execute("""
+                UPDATE funcionarios SET
+                    nome = COALESCE(?, nome),
+                    matricula = COALESCE(?, matricula),
+                    cargo_setor = COALESCE(?, cargo_setor),
+                    data_admissao = COALESCE(?, data_admissao),
+                    periodo_aquisitivo_inicio = COALESCE(?, periodo_aquisitivo_inicio),
+                    periodo_aquisitivo_fim = COALESCE(?, periodo_aquisitivo_fim),
+                    periodo_concessivo_inicio = COALESCE(?, periodo_concessivo_inicio),
+                    data_vencimento = COALESCE(?, data_vencimento),
+                    conferencia_manual = ?,
+                    motivo_conferencia = ?,
+                    ativo = 1,
+                    atualizado_em = ?
+                WHERE id = ?
+            """, (
+                reg.get("nome"),
+                matricula,
+                reg.get("cargo_setor"),
+                data_adm,
+                reg.get("periodo_aquisitivo_inicio"),
+                reg.get("periodo_aquisitivo_fim"),
+                reg.get("periodo_concessivo_inicio"),
+                reg.get("data_vencimento"),
+                1 if reg.get("conferencia_manual") else 0,
+                reg.get("motivo_conferencia", ""),
+                agora,
+                func_id,
+            ))
+
+            if houve_mudanca:
+                atualizados += 1
+            if mudou_vencimento or (reg.get("data_vencimento") and not existente["google_event_id"]):
+                ids_afetados_agenda.append(func_id)
+
+    cur.execute("""
+        INSERT INTO logs_importacao (
+            arquivo_nome, total_lidos, novos, atualizados, pendentes_conferencia, backup_gerado, importado_em
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (arquivo_nome, len(registros), novos, atualizados, pendentes, backup_path or "", agora))
+
+    conn.commit()
+    conn.close()
+
+    return {
+        "total_lidos": len(registros),
+        "novos": novos,
+        "atualizados": atualizados,
+        "pendentes_conferencia": pendentes,
+        "backup_gerado": backup_path,
+        "ids_afetados_agenda": list(set(ids_afetados_agenda)),
+    }
+
+
+def listar_funcionarios(apenas_ativos: bool = True) -> List[Dict[str, Any]]:
+    init_db()
+    conn = get_connection()
+    cur = conn.cursor()
+    if apenas_ativos:
+        cur.execute("SELECT * FROM funcionarios WHERE ativo = 1 ORDER BY data_vencimento ASC")
+    else:
+        cur.execute("SELECT * FROM funcionarios ORDER BY data_vencimento ASC")
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return rows
+
+
+def atualizar_funcionario_manual(func_id: int, dados: Dict[str, Any]) -> None:
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM funcionarios WHERE id = ?", (func_id,))
+    ant = cur.fetchone()
+    if not ant:
+        conn.close()
+        return
+
+    for k, v in dados.items():
+        if k in ant.keys():
+            registrar_alteracao(cur, func_id, k, ant[k], v, "Edição Manual Painel")
+
+    campos_sql = ", ".join([f"{k} = ?" for k in dados.keys()])
+    valores = list(dados.values()) + [datetime.now().isoformat(), func_id]
+    cur.execute(f"UPDATE funcionarios SET {campos_sql}, atualizado_em = ? WHERE id = ?", valores)
+    conn.commit()
+    conn.close()
+
+
+def alerta_ja_enviado(func_id: int, data_vencimento_ref: str, tipo_alerta: str, canal: str) -> bool:
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT 1 FROM historico_alertas
+        WHERE funcionario_id = ? AND data_vencimento_ref = ? AND tipo_alerta = ? AND canal = ?
+    """, (func_id, data_vencimento_ref, tipo_alerta, canal))
+    existe = cur.fetchone() is not None
+    conn.close()
+    return existe
+
+
+def registrar_alerta_enviado(
+    func_id: int, data_vencimento_ref: str, tipo_alerta: str, canal: str, destinatario: str, detalhes: str = ""
+) -> None:
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT OR IGNORE INTO historico_alertas (
+            funcionario_id, data_vencimento_ref, tipo_alerta, canal, destinatario, enviado_em, detalhes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (func_id, data_vencimento_ref, tipo_alerta, canal, destinatario, datetime.now().isoformat(), detalhes))
+    conn.commit()
+    conn.close()
+
+
+def listar_historico_alertas() -> List[Dict[str, Any]]:
+    init_db()
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT h.*, f.nome
+        FROM historico_alertas h
+        JOIN funcionarios f ON f.id = h.funcionario_id
+        ORDER BY h.enviado_em DESC
+    """)
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return rows
+
+
+def listar_historico_alteracoes() -> List[Dict[str, Any]]:
+    init_db()
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT a.*, f.nome
+        FROM historico_alteracoes a
+        JOIN funcionarios f ON f.id = a.funcionario_id
+        ORDER BY a.alterado_em DESC
+    """)
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return rows
