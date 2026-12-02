@@ -10,7 +10,81 @@ DB_PATH = os.getenv("DB_PATH", "data/controle_ferias.db")
 BACKUP_DIR = os.getenv("BACKUP_DIR", "backups")
 
 
-def get_connection() -> sqlite3.Connection:
+def _get_database_url() -> str:
+    """DATABASE_URL (Postgres/Supabase) via st.secrets ou variável de ambiente. Vazio = SQLite local."""
+    try:
+        import streamlit as st
+        if "DATABASE_URL" in st.secrets:
+            return str(st.secrets["DATABASE_URL"]).strip()
+    except Exception:
+        pass
+    return os.getenv("DATABASE_URL", "").strip()
+
+
+def usando_postgres() -> bool:
+    return _get_database_url().startswith(("postgres://", "postgresql://"))
+
+
+def _traduzir_sql_pg(sql: str) -> str:
+    """Converte o SQL escrito no dialeto SQLite para Postgres."""
+    sql = sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+    ignorar = bool(re.search(r"INSERT\s+OR\s+IGNORE", sql, re.I))
+    sql = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", sql, flags=re.I)
+    sql = sql.replace("?", "%s")
+    eh_insert = bool(re.match(r"\s*INSERT\s+INTO", sql, re.I))
+    if ignorar:
+        sql = sql.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+    if eh_insert and "RETURNING" not in sql.upper():
+        sql = sql.rstrip().rstrip(";") + " RETURNING id"
+    return sql
+
+
+class _PgCursor:
+    def __init__(self, cur):
+        self._cur = cur
+        self.lastrowid = None
+
+    def execute(self, sql, params=()):
+        sql_pg = _traduzir_sql_pg(sql)
+        self._cur.execute(sql_pg, tuple(params) if params else None)
+        if "RETURNING id" in sql_pg:
+            row = self._cur.fetchone()
+            self.lastrowid = row["id"] if row else None
+        return self
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+
+class _PgConnection:
+    def __init__(self, url: str):
+        import psycopg
+        from psycopg.rows import dict_row
+        # prepare_threshold=None: compatível com o pooler do Supabase (porta 6543)
+        self._conn = psycopg.connect(url, row_factory=dict_row, prepare_threshold=None, connect_timeout=15)
+
+    def cursor(self):
+        return _PgCursor(self._conn.cursor())
+
+    def execute(self, sql, params=()):
+        cur = self.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        self._conn.close()
+
+
+def get_connection():
+    url = _get_database_url()
+    if url.startswith(("postgres://", "postgresql://")):
+        return _PgConnection(url)
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -85,11 +159,23 @@ def init_db() -> None:
     )
     """)
 
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS backups_json (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome TEXT NOT NULL,
+        conteudo TEXT NOT NULL,
+        criado_em TEXT NOT NULL
+    )
+    """)
+
     conn.commit()
     conn.close()
 
 
 def criar_backup(motivo: str = "manual") -> Optional[str]:
+    if usando_postgres():
+        init_db()
+        return _backup_postgres_json(motivo)
     if not os.path.exists(DB_PATH):
         return None
     os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -97,6 +183,28 @@ def criar_backup(motivo: str = "manual") -> Optional[str]:
     dest = os.path.join(BACKUP_DIR, f"backup_{motivo}_{ts}.db")
     shutil.copy2(DB_PATH, dest)
     return dest
+
+
+def _backup_postgres_json(motivo: str) -> Optional[str]:
+    """No Postgres, guarda um snapshot JSON das tabelas na própria base (tabela backups_json)."""
+    import json
+    conn = get_connection()
+    cur = conn.cursor()
+    snapshot = {}
+    for t in ("funcionarios", "historico_alertas", "historico_alteracoes", "logs_importacao"):
+        cur.execute(f"SELECT * FROM {t}")
+        snapshot[t] = [dict(r) for r in cur.fetchall()]
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    nome = f"backup_{motivo}_{ts}"
+    cur.execute(
+        "INSERT INTO backups_json (nome, conteudo, criado_em) VALUES (?, ?, ?)",
+        (nome, json.dumps(snapshot, default=str, ensure_ascii=False), datetime.now().isoformat()),
+    )
+    # mantém só os 30 backups mais recentes
+    cur.execute("DELETE FROM backups_json WHERE id NOT IN (SELECT id FROM backups_json ORDER BY id DESC LIMIT 30)")
+    conn.commit()
+    conn.close()
+    return f"Supabase: {nome}"
 
 
 def normalizar_texto(texto: str) -> str:

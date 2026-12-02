@@ -23,6 +23,7 @@ jobs:
 
       - name: Executar rotina diária de alertas e Google Agenda
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USER: ${{ secrets.SMTP_USER }}

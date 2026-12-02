@@ -27,3 +27,18 @@ Sistema completo em Python para leitura multipágina de PDFs de férias, banco d
    ```bash
    streamlit run app.py
    ```
+
+## Banco de dados na nuvem (Supabase)
+
+O app usa **SQLite local** quando `DATABASE_URL` está vazio e **Postgres/Supabase** quando preenchido.
+Em produção (Streamlit Cloud + GitHub Actions) use o Supabase, senão os dados somem a cada redeploy e o job diário roda com banco vazio.
+
+1. Crie um projeto grátis em supabase.com (região São Paulo).
+2. Em *Connect* → *Transaction pooler*, copie a URI (porta 6543) e troque `[YOUR-PASSWORD]` pela senha do banco.
+3. Cole em `DATABASE_URL` nos Secrets do Streamlit Cloud **e** nos Secrets do GitHub Actions.
+4. As tabelas são criadas sozinhas no primeiro acesso. Reimporte o PDF pelo painel.
+
+## Secrets do GitHub Actions
+
+Em *Settings → Secrets and variables → Actions*: `DATABASE_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+`SMTP_PASSWORD`, `EMAIL_DESTINATARIOS`, `GOOGLE_CALENDAR_ID` e `GOOGLE_SERVICE_ACCOUNT_JSON` (o JSON inteiro da conta de serviço).
