@@ -5,10 +5,16 @@ import pdfplumber
 
 REGEX_DATA = re.compile(r"\b(\d{2}/\d{2}/\d{4})\b")
 REGEX_PERIODO = re.compile(r"(\d{2}/\d{2}/\d{4})\s*(?:a|ate|até|-|–)\s*(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
+REGEX_CODIGO = re.compile(r"^(?:TRF)?\d{1,10}$", re.IGNORECASE)
+REGEX_EMPRESA = re.compile(r"Empresa:\s*(\d+)")
+REGEX_CNPJ = re.compile(r"CNPJ:\s*([\d./-]+)")
+
 PALAVRAS_IGNORAR = (
     "FUNCIONARIO", "FUNCIONÁRIO", "COLABORADOR", "ADMISSAO", "ADMISSÃO",
     "PERIODO", "PERÍODO", "AQUISITIVO", "CONCESSIVO", "VENCIMENTO",
-    "PAGINA", "PÁGINA", "RELATORIO", "RELATÓRIO", "EMPRESA", "CNPJ", "TOTAL"
+    "DATA LIMITE", "DIAS DE DIREITO", "VALOR DE REFERÊNCIA", "PRÓXIMA FÉRIAS",
+    "PAGINA", "PÁGINA", "RELATORIO", "RELATÓRIO", "EMPRESA", "CNPJ", "TOTAL",
+    "QUANTIDADE:", "NASAJON", "PERSONA SQL", "CONTROLE DE FÉRIAS", "CONTROLE DE FERIAS"
 )
 
 
@@ -40,111 +46,114 @@ def calcular_vencimento_estimado(aq_fim_iso: Optional[str]) -> Optional[str]:
 
 
 def _eh_linha_cabecalho(texto: str) -> bool:
-    up = texto.strip().upper()
+    up = re.sub(r"\s+", " ", (texto or "")).strip().upper()
     if len(up) < 4:
+        return True
+    if up.startswith("QUANTIDADE:"):
+        return True
+    if "PÁGINA" in up or "PAGINA" in up:
         return True
     hits = sum(1 for p in PALAVRAS_IGNORAR if p in up)
     return hits >= 2
 
 
-def _limpar_nome(texto: str) -> Tuple[Optional[str], str]:
-    texto = re.sub(r"\s+", " ", texto).strip(" -|;:")
-    m_mat = re.match(r"^(\d{1,10})\s*[-–]?\s*(.+)$", texto)
-    matricula = None
-    if m_mat:
-        matricula = m_mat.group(1)
-        texto = m_mat.group(2).strip()
-    # Remove eventuais datas ou números soltos residuais no nome
-    texto = REGEX_DATA.sub("", texto).strip(" -|;:")
-    return matricula, texto
+def _extrair_contexto_empresa(texto_pagina: str, contexto_atual: str) -> str:
+    if not texto_pagina:
+        return contexto_atual
+    m_emp = REGEX_EMPRESA.search(texto_pagina)
+    m_cnpj = REGEX_CNPJ.search(texto_pagina)
+    if not m_emp and not m_cnpj:
+        return contexto_atual
+
+    linhas = [re.sub(r"\s+", " ", l).strip() for l in texto_pagina.splitlines() if l.strip()]
+    nome_empresa = ""
+    for idx, linha in enumerate(linhas):
+        if "CNPJ:" in linha and idx > 0:
+            candidata = linhas[idx - 1]
+            if not any(k in candidata.upper() for k in ("NASAJON", "PERSONA", "CONTROLE DE FÉRIAS", "CONTROLE DE FERIAS")):
+                nome_empresa = candidata
+                break
+
+    partes = []
+    if m_emp:
+        partes.append(f"Emp {m_emp.group(1)}")
+    if nome_empresa:
+        partes.append(nome_empresa)
+    elif m_cnpj:
+        partes.append(m_cnpj.group(1))
+
+    return " - ".join(partes) if partes else contexto_atual
 
 
-def _interpretar_linha_ou_celulas(celulas: List[str], texto_completo: str) -> Optional[Dict[str, Any]]:
+def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto_empresa: str) -> Optional[Dict[str, Any]]:
     if _eh_linha_cabecalho(texto_completo):
         return None
 
-    datas_encontradas = REGEX_DATA.findall(texto_completo)
-    periodos_encontrados = REGEX_PERIODO.findall(texto_completo)
+    itens = [re.sub(r"\s+", " ", (c or "")).strip() for c in celulas if (c or "").strip()]
+    if not itens:
+        itens = [p.strip() for p in re.split(r"\s{2,}|\|", texto_completo.strip()) if p.strip()]
 
-    if not datas_encontradas:
+    datas_encontradas = REGEX_DATA.findall(" ".join(itens))
+    if len(datas_encontradas) < 2:
         return None
 
-    # Extrair nome da primeira célula textual relevante
-    candidato_nome = ""
-    cargo_setor = ""
-    for c in celulas:
-        c_clean = re.sub(r"\s+", " ", (c or "")).strip()
-        if not c_clean:
-            continue
-        if not REGEX_DATA.search(c_clean) and not c_clean.isdigit() and len(c_clean) >= 4:
-            if not candidato_nome:
-                candidato_nome = c_clean
-            elif not cargo_setor and len(c_clean) >= 3:
-                cargo_setor = c_clean
+    matricula: Optional[str] = None
+    idx_inicio_nome = 0
+    if REGEX_CODIGO.match(itens[0]):
+        matricula = itens[0].upper()
+        idx_inicio_nome = 1
 
-    if not candidato_nome:
-        # Fallback: texto antes da primeira data
-        primeira_data = datas_encontradas[0]
-        candidato_nome = texto_completo.split(primeira_data)[0]
+    # Encontra onde começam as datas para isolar nome e departamento
+    primeira_data = datas_encontradas[0]
+    partes_nome_depto: List[str] = []
+    depto: Optional[str] = None
 
-    matricula, nome = _limpar_nome(candidato_nome)
-    if not nome or len(nome) < 3 or any(char.isdigit() for char in nome):
+    for item in itens[idx_inicio_nome:]:
+        if primeira_data in item:
+            antes_data = item.split(primeira_data)[0].strip(" -|;:")
+            if antes_data and not REGEX_CODIGO.match(antes_data):
+                partes_nome_depto.append(antes_data)
+            break
+        if REGEX_CODIGO.match(item) and not partes_nome_depto:
+            depto = item
+        else:
+            partes_nome_depto.append(item)
+
+    nome_bruto = " ".join(partes_nome_depto).strip(" -|;:")
+    nome_bruto = REGEX_DATA.sub("", nome_bruto).strip(" -|;:")
+    if len(nome_bruto) < 3:
         return None
 
+    isos = [parse_data_br_para_iso(d) for d in datas_encontradas]
+    isos = [d for d in isos if d]
+    if not isos:
+        return None
+
+    motivos_conf: List[str] = []
     data_admissao = None
     aq_inicio = None
     aq_fim = None
     conc_inicio = None
     data_vencimento = None
-    motivos_conf: List[str] = []
 
-    if len(periodos_encontrados) >= 2:
-        aq_inicio = parse_data_br_para_iso(periodos_encontrados[0][0])
-        aq_fim = parse_data_br_para_iso(periodos_encontrados[0][1])
-        conc_inicio = parse_data_br_para_iso(periodos_encontrados[1][0])
-        data_vencimento = parse_data_br_para_iso(periodos_encontrados[1][1])
-        # Busca admissão fora dos períodos
-        datas_periodos = {d for par in periodos_encontrados[:2] for d in par}
-        extras = [d for d in datas_encontradas if d not in datas_periodos]
-        if extras:
-            data_admissao = parse_data_br_para_iso(extras[0])
-    elif len(periodos_encontrados) == 1:
-        aq_inicio = parse_data_br_para_iso(periodos_encontrados[0][0])
-        aq_fim = parse_data_br_para_iso(periodos_encontrados[0][1])
-        datas_p = set(periodos_encontrados[0])
-        extras = [parse_data_br_para_iso(d) for d in datas_encontradas if d not in datas_p]
-        extras = [d for d in extras if d]
-        if len(extras) >= 2:
-            data_admissao = min(extras)
-            data_vencimento = max(extras)
-        elif len(extras) == 1:
-            if aq_inicio and extras[0] <= aq_inicio:
-                data_admissao = extras[0]
-                data_vencimento = calcular_vencimento_estimado(aq_fim)
-                motivos_conf.append("Vencimento calculado (+12m do aq.)")
-            else:
-                data_vencimento = extras[0]
-        else:
-            data_vencimento = calcular_vencimento_estimado(aq_fim)
-            motivos_conf.append("Vencimento calculado (+12m do aq.)")
-    else:
-        isos = [parse_data_br_para_iso(d) for d in datas_encontradas]
-        isos = [d for d in isos if d]
-        if len(isos) >= 4:
-            data_admissao = isos[0]
-            aq_inicio = isos[1]
-            aq_fim = isos[2]
-            data_vencimento = isos[-1]
-        elif len(isos) == 3:
-            data_admissao = isos[0]
-            aq_fim = isos[1]
-            data_vencimento = isos[2]
-        elif len(isos) == 2:
-            data_admissao = isos[0]
-            data_vencimento = isos[1]
-        elif len(isos) == 1:
-            data_vencimento = isos[0]
-            motivos_conf.append("Apenas 1 data encontrada no registro")
+    # Layout Nasajon Controle de Férias:
+    # 1ª data: Admissão | 2ª data: Início Período Aquisitivo | 3ª data: Vencimento/Fim Período | 4ª data: Data Limite para Férias | 5ª (opcional): Próxima Férias
+    if len(isos) >= 4:
+        data_admissao = isos[0]
+        aq_inicio = isos[1]
+        aq_fim = isos[2]
+        data_vencimento = isos[3]
+    elif len(isos) == 3:
+        data_admissao = isos[0]
+        aq_inicio = isos[1]
+        aq_fim = isos[2]
+        data_vencimento = isos[2]
+        motivos_conf.append("Data limite não informada; usado vencimento do período")
+    elif len(isos) == 2:
+        data_admissao = isos[0]
+        aq_fim = isos[1]
+        data_vencimento = calcular_vencimento_estimado(aq_fim) or isos[1]
+        motivos_conf.append("Vencimento estimado a partir da data disponível")
 
     if not data_vencimento:
         motivos_conf.append("Data de vencimento não identificada")
@@ -152,10 +161,12 @@ def _interpretar_linha_ou_celulas(celulas: List[str], texto_completo: str) -> Op
     if data_admissao and data_vencimento and data_vencimento < data_admissao:
         motivos_conf.append("Data de vencimento anterior à admissão")
 
+    setor_info = f"{contexto_empresa} | Depto {depto}" if (contexto_empresa and depto) else (contexto_empresa or (depto or ""))
+
     return {
         "matricula": matricula,
-        "nome": nome.title(),
-        "cargo_setor": cargo_setor,
+        "nome": nome_bruto.title(),
+        "cargo_setor": setor_info,
         "data_admissao": data_admissao,
         "periodo_aquisitivo_inicio": aq_inicio,
         "periodo_aquisitivo_fim": aq_fim,
@@ -168,12 +179,14 @@ def _interpretar_linha_ou_celulas(celulas: List[str], texto_completo: str) -> Op
 
 def extrair_ferias_pdf(caminho_ou_buffer) -> Tuple[List[Dict[str, Any]], List[str]]:
     """
-    Lê todas as páginas do PDF usando extração de tabelas e fallback linha a linha.
+    Lê todas as páginas do PDF (incluindo relatórios multi-empresa do Nasajon)
+    usando extração de tabelas e fallback linha a linha.
     Retorna (registros_extraidos, avisos_leitura).
     """
     registros: List[Dict[str, Any]] = []
     avisos: List[str] = []
     chaves_vistas = set()
+    contexto_empresa = ""
 
     with pdfplumber.open(caminho_ou_buffer) as pdf:
         if len(pdf.pages) == 0:
@@ -181,8 +194,17 @@ def extrair_ferias_pdf(caminho_ou_buffer) -> Tuple[List[Dict[str, Any]], List[st
             return registros, avisos
 
         for idx_pag, page in enumerate(pdf.pages, start=1):
+            texto_pag = page.extract_text() or ""
+            contexto_empresa = _extrair_contexto_empresa(texto_pag, contexto_empresa)
             extraidos_pagina = 0
-            tabelas = page.extract_tables() or []
+
+            tabelas = page.extract_tables(
+                table_settings={
+                    "vertical_strategy": "text",
+                    "horizontal_strategy": "text",
+                    "snap_tolerance": 4,
+                }
+            ) or []
 
             for tabela in tabelas:
                 for row in tabela:
@@ -190,25 +212,29 @@ def extrair_ferias_pdf(caminho_ou_buffer) -> Tuple[List[Dict[str, Any]], List[st
                         continue
                     celulas = [str(c or "").replace("\n", " ").strip() for c in row]
                     texto_linha = " | ".join([c for c in celulas if c])
-                    item = _interpretar_linha_ou_celulas(celulas, texto_linha)
+                    item = _interpretar_linha_nasajon(celulas, texto_linha, contexto_empresa)
                     if item:
-                        chave_tmp = f"{item['nome'].upper()}|{item.get('data_vencimento')}|{item.get('periodo_aquisitivo_fim')}"
+                        chave_tmp = (
+                            f"{item['cargo_setor'].upper()}|{item.get('matricula') or ''}|"
+                            f"{item['nome'].upper()}|{item.get('data_vencimento')}|{item.get('periodo_aquisitivo_inicio')}"
+                        )
                         if chave_tmp not in chaves_vistas:
                             chaves_vistas.add(chave_tmp)
                             registros.append(item)
                             extraidos_pagina += 1
 
-            # Fallback por texto se nenhuma tabela rendeu dados na página
             if extraidos_pagina == 0:
-                texto = page.extract_text() or ""
-                if not texto.strip():
+                if not texto_pag.strip():
                     avisos.append(f"Página {idx_pag}: sem texto extraível (pode ser imagem escaneada).")
                     continue
-                for linha in texto.splitlines():
+                for linha in texto_pag.splitlines():
                     partes = re.split(r"\s{2,}|\|", linha.strip())
-                    item = _interpretar_linha_ou_celulas(partes, linha)
+                    item = _interpretar_linha_nasajon(partes, linha, contexto_empresa)
                     if item:
-                        chave_tmp = f"{item['nome'].upper()}|{item.get('data_vencimento')}|{item.get('periodo_aquisitivo_fim')}"
+                        chave_tmp = (
+                            f"{item['cargo_setor'].upper()}|{item.get('matricula') or ''}|"
+                            f"{item['nome'].upper()}|{item.get('data_vencimento')}|{item.get('periodo_aquisitivo_inicio')}"
+                        )
                         if chave_tmp not in chaves_vistas:
                             chaves_vistas.add(chave_tmp)
                             registros.append(item)
