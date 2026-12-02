@@ -8,6 +8,7 @@ REGEX_PERIODO = re.compile(r"(\d{2}/\d{2}/\d{4})\s*(?:a|ate|até|-|–)\s*(\d{2}
 REGEX_CODIGO = re.compile(r"^(?:TRF)?\d{1,10}$", re.IGNORECASE)
 REGEX_EMPRESA = re.compile(r"Empresa:\s*(\d+)")
 REGEX_CNPJ = re.compile(r"CNPJ:\s*([\d./-]+)")
+REGEX_DEPTO_FIM = re.compile(r"\s+(\d{1,4})\s*$")
 
 PALAVRAS_IGNORAR = (
     "FUNCIONARIO", "FUNCIONÁRIO", "COLABORADOR", "ADMISSAO", "ADMISSÃO",
@@ -87,6 +88,15 @@ def _extrair_contexto_empresa(texto_pagina: str, contexto_atual: str) -> str:
     return " - ".join(partes) if partes else contexto_atual
 
 
+def _separar_depto_do_nome(texto: str) -> Tuple[str, Optional[str]]:
+    """Remove código numérico de departamento colado no fim do nome (ex: 'Carlos Abreu 0001')."""
+    texto = (texto or "").strip(" -|;:")
+    m = REGEX_DEPTO_FIM.search(texto)
+    if m:
+        return texto[: m.start()].strip(" -|;:"), m.group(1)
+    return texto, None
+
+
 def _formatar_nome_limpo(nome_bruto: str) -> str:
     limpo = re.sub(r"\s+", " ", (nome_bruto or "")).strip(" -|;:")
     limpo = REGEX_DATA.sub("", limpo).strip(" -|;:")
@@ -100,7 +110,11 @@ def _formatar_nome_limpo(nome_bruto: str) -> str:
             prev = merged[-1]
             if len(prev) == 1 and prev.isalpha():
                 merged[-1] = prev + tok
-            elif tok.lower() in ("e", "a") and len(prev) >= 3:
+            elif (
+                tok.lower() in ("e", "a")
+                and len(prev) >= 3
+                and prev[-1].lower() not in "aeiouslrzmnx"
+            ):
                 merged[-1] = prev + tok
             else:
                 merged.append(tok)
@@ -146,12 +160,19 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
             if antes_data and not REGEX_CODIGO.match(antes_data):
                 partes_nome_depto.append(antes_data)
             break
-        if REGEX_CODIGO.match(item) and not partes_nome_depto:
+        if re.fullmatch(r"\d{1,4}", item) and depto is None:
+            depto = item
+        elif REGEX_CODIGO.match(item) and not partes_nome_depto:
             depto = item
         else:
             partes_nome_depto.append(item)
 
-    nome_formatado = _formatar_nome_limpo(" ".join(partes_nome_depto))
+    nome_bruto, depto_colado = _separar_depto_do_nome(" ".join(partes_nome_depto))
+    if depto_colado and not depto:
+        depto = depto_colado
+    nome_formatado = _formatar_nome_limpo(nome_bruto)
+    # segurança extra: remove qualquer número que tenha sobrado no fim
+    nome_formatado = re.sub(r"\s+\d{1,4}$", "", nome_formatado).strip()
     if len(nome_formatado) < 3:
         return None
 

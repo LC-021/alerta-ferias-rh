@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import sqlite3
 import unicodedata
@@ -107,10 +108,22 @@ def normalizar_texto(texto: str) -> str:
 
 
 def _extrair_prefixo_empresa(cargo_setor: Optional[str]) -> str:
+    """Usa só o código da empresa (ex: 'EMP 4044') para a chave não depender da razão social lida."""
     if not cargo_setor:
         return ""
-    parte_emp = cargo_setor.split("|")[0].strip()
-    return normalizar_texto(parte_emp)
+    parte_emp = normalizar_texto(cargo_setor.split("|")[0])
+    m = re.match(r"EMP\s*(\w+)", parte_emp)
+    return f"EMP {m.group(1)}" if m else parte_emp
+
+
+def _chave_legada(nome, data_admissao, matricula, cargo_setor) -> str:
+    """Formato antigo (empresa + razão social) — usado só para migrar registros já gravados."""
+    emp = normalizar_texto((cargo_setor or "").split("|")[0])
+    if matricula and matricula.strip():
+        mat = matricula.strip().upper()
+        return f"EMP:{emp}|MAT:{mat}" if emp else f"MAT:{mat}"
+    adm = (data_admissao or "SEM_ADM").strip()
+    return f"EMP:{emp}|NOME:{normalizar_texto(nome)}|ADM:{adm}" if emp else f"NOME:{normalizar_texto(nome)}|ADM:{adm}"
 
 
 def gerar_chave_unica(
@@ -162,6 +175,13 @@ def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome
 
         cur.execute("SELECT * FROM funcionarios WHERE chave_unica = ?", (chave,))
         existente = cur.fetchone()
+        if not existente:
+            legada = _chave_legada(nome, data_adm, matricula, cargo_setor)
+            if legada != chave:
+                cur.execute("SELECT * FROM funcionarios WHERE chave_unica = ?", (legada,))
+                existente = cur.fetchone()
+                if existente:
+                    cur.execute("UPDATE funcionarios SET chave_unica = ? WHERE id = ?", (chave, existente["id"]))
 
         if not existente:
             cur.execute("""
