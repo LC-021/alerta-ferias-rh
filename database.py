@@ -2,8 +2,8 @@ import os
 import shutil
 import sqlite3
 import unicodedata
-from datetime import datetime, date
-from typing import Optional, Dict, Any, List, Tuple
+from datetime import datetime
+from typing import Optional, Dict, Any, List
 
 DB_PATH = os.getenv("DB_PATH", "data/controle_ferias.db")
 BACKUP_DIR = os.getenv("BACKUP_DIR", "backups")
@@ -106,12 +106,26 @@ def normalizar_texto(texto: str) -> str:
     return " ".join(sem_acento.split())
 
 
-def gerar_chave_unica(nome: str, data_admissao: Optional[str], matricula: Optional[str] = None) -> str:
+def _extrair_prefixo_empresa(cargo_setor: Optional[str]) -> str:
+    if not cargo_setor:
+        return ""
+    parte_emp = cargo_setor.split("|")[0].strip()
+    return normalizar_texto(parte_emp)
+
+
+def gerar_chave_unica(
+    nome: str,
+    data_admissao: Optional[str],
+    matricula: Optional[str] = None,
+    cargo_setor: Optional[str] = None,
+) -> str:
+    emp_norm = _extrair_prefixo_empresa(cargo_setor)
     if matricula and matricula.strip():
-        return f"MAT:{matricula.strip()}"
+        mat = matricula.strip().upper()
+        return f"EMP:{emp_norm}|MAT:{mat}" if emp_norm else f"MAT:{mat}"
     nome_norm = normalizar_texto(nome)
     adm = (data_admissao or "SEM_ADM").strip()
-    return f"NOME:{nome_norm}|ADM:{adm}"
+    return f"EMP:{emp_norm}|NOME:{nome_norm}|ADM:{adm}" if emp_norm else f"NOME:{nome_norm}|ADM:{adm}"
 
 
 def registrar_alteracao(cur: sqlite3.Cursor, func_id: int, campo: str, ant: Any, novo: Any, origem: str) -> None:
@@ -140,7 +154,8 @@ def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome
             continue
         matricula = reg.get("matricula")
         data_adm = reg.get("data_admissao")
-        chave = gerar_chave_unica(nome, data_adm, matricula)
+        cargo_setor = reg.get("cargo_setor")
+        chave = gerar_chave_unica(nome, data_adm, matricula, cargo_setor)
 
         if reg.get("conferencia_manual"):
             pendentes += 1
@@ -160,7 +175,7 @@ def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome
                 chave,
                 matricula,
                 nome,
-                reg.get("cargo_setor"),
+                cargo_setor,
                 data_adm,
                 reg.get("periodo_aquisitivo_inicio"),
                 reg.get("periodo_aquisitivo_fim"),
@@ -212,7 +227,7 @@ def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome
             """, (
                 reg.get("nome"),
                 matricula,
-                reg.get("cargo_setor"),
+                cargo_setor,
                 data_adm,
                 reg.get("periodo_aquisitivo_inicio"),
                 reg.get("periodo_aquisitivo_fim"),

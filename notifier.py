@@ -3,7 +3,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from datetime import datetime, date
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Tuple, Optional
 from database import (
     listar_funcionarios,
     alerta_ja_enviado,
@@ -16,6 +16,18 @@ REGRAS_ALERTA = [
     ("3_DIAS", 3, "Segundo Alerta (3 dias antes)"),
     ("1_DIA", 1, "Último Alerta (1 dia antes)"),
 ]
+
+
+def _get_secret_or_env(key: str, default: str = "") -> str:
+    try:
+        import streamlit as st
+        if hasattr(st, "secrets") and key in st.secrets:
+            val = st.secrets[key]
+            if val is not None:
+                return str(val)
+    except Exception:
+        pass
+    return os.getenv(key, default)
 
 
 def calcular_dias_restantes(data_vencimento_iso: Optional[str], hoje: Optional[date] = None) -> Optional[int]:
@@ -54,8 +66,7 @@ def avaliar_alertas_do_dia(hoje: Optional[date] = None) -> List[Dict[str, Any]]:
         if dias is None:
             continue
 
-        # Verifica cada janela de alerta (dispara quando dias <= limite e >= 0, sem repetir no mesmo ciclo)
-        for tipo_alerta, limite_dias, rotulo in REGRAS_ALERTA:
+        for tipo_alerta, _limite_dias, rotulo in REGRAS_ALERTA:
             condicao = False
             if tipo_alerta == "3_MESES" and 4 <= dias <= 90:
                 condicao = True
@@ -80,14 +91,14 @@ def enviar_email_alerta(itens_email: List[Dict[str, Any]]) -> Tuple[bool, str]:
     if not itens_email:
         return True, "Nenhum alerta novo para envio por e-mail."
 
-    host = os.getenv("SMTP_HOST", "")
-    port = int(os.getenv("SMTP_PORT", "587"))
-    user = os.getenv("SMTP_USER", "")
-    password = os.getenv("SMTP_PASSWORD", "")
-    destinatarios = [d.strip() for d in os.getenv("EMAIL_DESTINATARIOS", "").split(",") if d.strip()]
+    host = _get_secret_or_env("SMTP_HOST", "")
+    port = int(_get_secret_or_env("SMTP_PORT", "587") or "587")
+    user = _get_secret_or_env("SMTP_USER", "")
+    password = _get_secret_or_env("SMTP_PASSWORD", "")
+    destinatarios = [d.strip() for d in _get_secret_or_env("EMAIL_DESTINATARIOS", "").split(",") if d.strip()]
 
     if not (host and user and password and destinatarios):
-        return False, "Credenciais SMTP não configuradas no arquivo .env."
+        return False, "Credenciais SMTP não configuradas (verifique Secrets no Streamlit Cloud ou .env)."
 
     linhas_html = []
     for item in itens_email:

@@ -61,6 +61,7 @@ for f in funcionarios_raw:
         "Cor": cor,
         "Situação Prazo": desc_status,
         "Nome": f["nome"],
+        "Empresa / Setor": f.get("cargo_setor") or "-",
         "Admissão": f.get("data_admissao") or "-",
         "Período Aquisitivo": periodo_aq,
         "Vencimento": f.get("data_vencimento") or "-",
@@ -127,7 +128,6 @@ with aba_painel:
 
         df_view = df_view.sort_values(by="Dias Restantes", ascending=True)
 
-        # Botão Exportar Excel
         buffer_xlsx = io.BytesIO()
         df_export = df_view.drop(columns=["Cor"])
         with pd.ExcelWriter(buffer_xlsx, engine="openpyxl") as writer:
@@ -177,7 +177,7 @@ with aba_editar:
     if not funcionarios_raw:
         st.info("Importe um PDF primeiro.")
     else:
-        opcoes = {f"{f['nome']} (Venc: {f.get('data_vencimento') or 'N/I'})": f for f in funcionarios_raw}
+        opcoes = {f"{f['nome']} - {f.get('cargo_setor') or 'S/E'} (Venc: {f.get('data_vencimento') or 'N/I'})": f for f in funcionarios_raw}
         selecionado_label = st.selectbox("Selecione o funcionário", list(opcoes.keys()))
         func_sel = opcoes[selecionado_label]
 

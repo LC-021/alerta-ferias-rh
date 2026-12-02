@@ -17,6 +17,8 @@ PALAVRAS_IGNORAR = (
     "QUANTIDADE:", "NASAJON", "PERSONA SQL", "CONTROLE DE FÉRIAS", "CONTROLE DE FERIAS"
 )
 
+PARTICULAS_MINUSCULAS = {"da", "das", "de", "do", "dos", "e"}
+
 
 def parse_data_br_para_iso(data_str: Optional[str]) -> Optional[str]:
     if not data_str:
@@ -85,6 +87,37 @@ def _extrair_contexto_empresa(texto_pagina: str, contexto_atual: str) -> str:
     return " - ".join(partes) if partes else contexto_atual
 
 
+def _formatar_nome_limpo(nome_bruto: str) -> str:
+    limpo = re.sub(r"\s+", " ", (nome_bruto or "")).strip(" -|;:")
+    limpo = REGEX_DATA.sub("", limpo).strip(" -|;:")
+
+    tokens = limpo.split(" ")
+    merged: List[str] = []
+    for tok in tokens:
+        if not tok:
+            continue
+        if len(tok) == 1 and tok.isalpha() and merged:
+            prev = merged[-1]
+            if len(prev) == 1 and prev.isalpha():
+                merged[-1] = prev + tok
+            elif tok.lower() in ("e", "a") and len(prev) >= 3:
+                merged[-1] = prev + tok
+            else:
+                merged.append(tok)
+        else:
+            merged.append(tok)
+
+    palavras_formatadas = []
+    for i, p in enumerate(merged):
+        p_low = p.lower()
+        if i > 0 and p_low in PARTICULAS_MINUSCULAS:
+            palavras_formatadas.append("e" if p_low == "e" else p_low)
+        else:
+            palavras_formatadas.append(p.capitalize())
+
+    return " ".join(palavras_formatadas).strip()
+
+
 def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto_empresa: str) -> Optional[Dict[str, Any]]:
     if _eh_linha_cabecalho(texto_completo):
         return None
@@ -103,7 +136,6 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
         matricula = itens[0].upper()
         idx_inicio_nome = 1
 
-    # Encontra onde começam as datas para isolar nome e departamento
     primeira_data = datas_encontradas[0]
     partes_nome_depto: List[str] = []
     depto: Optional[str] = None
@@ -119,9 +151,8 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
         else:
             partes_nome_depto.append(item)
 
-    nome_bruto = " ".join(partes_nome_depto).strip(" -|;:")
-    nome_bruto = REGEX_DATA.sub("", nome_bruto).strip(" -|;:")
-    if len(nome_bruto) < 3:
+    nome_formatado = _formatar_nome_limpo(" ".join(partes_nome_depto))
+    if len(nome_formatado) < 3:
         return None
 
     isos = [parse_data_br_para_iso(d) for d in datas_encontradas]
@@ -136,8 +167,6 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
     conc_inicio = None
     data_vencimento = None
 
-    # Layout Nasajon Controle de Férias:
-    # 1ª data: Admissão | 2ª data: Início Período Aquisitivo | 3ª data: Vencimento/Fim Período | 4ª data: Data Limite para Férias | 5ª (opcional): Próxima Férias
     if len(isos) >= 4:
         data_admissao = isos[0]
         aq_inicio = isos[1]
@@ -165,7 +194,7 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
 
     return {
         "matricula": matricula,
-        "nome": nome_bruto.title(),
+        "nome": nome_formatado,
         "cargo_setor": setor_info,
         "data_admissao": data_admissao,
         "periodo_aquisitivo_inicio": aq_inicio,

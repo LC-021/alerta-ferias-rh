@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, Tuple
@@ -8,12 +9,45 @@ from database import get_connection
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
 
 
-def _get_calendar_service():
-    cred_path = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "credentials/service_account.json")
-    if not os.path.exists(cred_path):
-        return None, f"Arquivo de credenciais Google não encontrado em: {cred_path}"
+def _get_config_value(key: str, default: str = "") -> Any:
     try:
-        creds = service_account.Credentials.from_service_account_file(cred_path, scopes=SCOPES)
+        import streamlit as st
+        if hasattr(st, "secrets") and key in st.secrets:
+            return st.secrets[key]
+    except Exception:
+        pass
+    return os.getenv(key, default)
+
+
+def _load_service_account_info() -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+    raw = _get_config_value("GOOGLE_SERVICE_ACCOUNT_JSON", "credentials/service_account.json")
+
+    if isinstance(raw, dict):
+        return dict(raw), None, None
+
+    if isinstance(raw, str) and raw.strip():
+        val = raw.strip()
+        if val.startswith("{"):
+            try:
+                return json.loads(val), None, None
+            except Exception as e:
+                return None, None, f"JSON inválido em GOOGLE_SERVICE_ACCOUNT_JSON: {e}"
+        if os.path.exists(val):
+            return None, val, None
+        return None, None, f"Credenciais Google não encontradas em: {val}"
+
+    return None, None, "GOOGLE_SERVICE_ACCOUNT_JSON não configurado."
+
+
+def _get_calendar_service():
+    info, cred_path, err = _load_service_account_info()
+    if err:
+        return None, err
+    try:
+        if info is not None:
+            creds = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+        else:
+            creds = service_account.Credentials.from_service_account_file(cred_path, scopes=SCOPES)
         service = build("calendar", "v3", credentials=creds, cache_discovery=False)
         return service, None
     except Exception as e:
@@ -29,13 +63,14 @@ def sincronizar_evento_funcionario(func: Dict[str, Any]) -> Tuple[bool, str]:
     if err:
         return False, err
 
-    calendar_id = os.getenv("GOOGLE_CALENDAR_ID", "primary")
+    calendar_id = str(_get_config_value("GOOGLE_CALENDAR_ID", "primary") or "primary").strip()
     data_venc = func["data_vencimento"]  # YYYY-MM-DD
     dt_end = (datetime.strptime(data_venc, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
 
     descricao = (
         f"Controle Automático de Férias\n"
         f"Funcionário: {func['nome']}\n"
+        f"Empresa / Depto: {func.get('cargo_setor') or 'N/I'}\n"
         f"Admissão: {func.get('data_admissao') or 'N/I'}\n"
         f"Período Aquisitivo: {func.get('periodo_aquisitivo_inicio') or 'N/I'} a {func.get('periodo_aquisitivo_fim') or 'N/I'}\n"
         f"Status Férias: {func.get('status_ferias', 'Não Programada')}\n"
@@ -63,7 +98,6 @@ def sincronizar_evento_funcionario(func: Dict[str, Any]) -> Tuple[bool, str]:
                 updated = service.events().patch(calendarId=calendar_id, eventId=event_id, body=body).execute()
                 return True, f"Evento atualizado ({updated.get('id')})"
             except Exception:
-                # Se evento foi apagado manualmente no Agenda, recria
                 event_id = None
 
         created = service.events().insert(calendarId=calendar_id, body=body).execute()
