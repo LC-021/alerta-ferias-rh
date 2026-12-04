@@ -5,18 +5,15 @@ from typing import Dict, Any, Optional, Tuple
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from database import get_connection
+from utils import get_config
+
+_SERVICE_CACHE: Dict[str, Any] = {}
 
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
 
 
 def _get_config_value(key: str, default: str = "") -> Any:
-    try:
-        import streamlit as st
-        if hasattr(st, "secrets") and key in st.secrets:
-            return st.secrets[key]
-    except Exception:
-        pass
-    return os.getenv(key, default)
+    return get_config(key, default)
 
 
 def _load_service_account_info() -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
@@ -39,7 +36,14 @@ def _load_service_account_info() -> Tuple[Optional[Dict[str, Any]], Optional[str
     return None, None, "GOOGLE_SERVICE_ACCOUNT_JSON não configurado."
 
 
+def google_configurado() -> bool:
+    _info, _path, err = _load_service_account_info()
+    return err is None
+
+
 def _get_calendar_service():
+    if "service" in _SERVICE_CACHE:
+        return _SERVICE_CACHE["service"], None
     info, cred_path, err = _load_service_account_info()
     if err:
         return None, err
@@ -49,6 +53,7 @@ def _get_calendar_service():
         else:
             creds = service_account.Credentials.from_service_account_file(cred_path, scopes=SCOPES)
         service = build("calendar", "v3", credentials=creds, cache_discovery=False)
+        _SERVICE_CACHE["service"] = service
         return service, None
     except Exception as e:
         return None, f"Erro ao autenticar Google Calendar: {e}"
@@ -124,6 +129,10 @@ def sincronizar_todos_pendentes(ids_especificos: Optional[list] = None) -> Dict[
 
     sucessos = 0
     erros = []
+    if rows:
+        _service, err = _get_calendar_service()
+        if err:
+            return {"total": len(rows), "sucessos": 0, "erros": [f"Google Agenda não configurado: {err}"]}
     for f in rows:
         ok, msg = sincronizar_evento_funcionario(f)
         if ok:
@@ -132,3 +141,20 @@ def sincronizar_todos_pendentes(ids_especificos: Optional[list] = None) -> Dict[
             erros.append(f"{f['nome']}: {msg}")
 
     return {"total": len(rows), "sucessos": sucessos, "erros": erros}
+
+
+def testar_conexao_google() -> Tuple[bool, str]:
+    """Confere se a Service Account autentica e enxerga o calendário configurado."""
+    service, err = _get_calendar_service()
+    if err:
+        return False, err
+    calendar_id = str(_get_config_value("GOOGLE_CALENDAR_ID", "primary") or "primary").strip()
+    try:
+        cal = service.calendars().get(calendarId=calendar_id).execute()
+        return True, f"Conectado ao calendário: {cal.get('summary', calendar_id)}"
+    except Exception as e:
+        dica = ""
+        if calendar_id == "primary":
+            dica = (" — Atenção: com Service Account, 'primary' é a agenda da própria conta de serviço "
+                    "(você não vê). Use o ID da sua agenda e compartilhe ela com o e-mail da conta de serviço.")
+        return False, f"Erro ao acessar o calendário '{calendar_id}': {e}{dica}"

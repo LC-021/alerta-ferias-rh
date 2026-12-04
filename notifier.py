@@ -1,4 +1,4 @@
-import os
+import html
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -6,9 +6,10 @@ from datetime import datetime, date
 from typing import Dict, Any, List, Tuple, Optional
 from database import (
     listar_funcionarios,
-    alerta_ja_enviado,
+    listar_alertas_enviados_chaves,
     registrar_alerta_enviado,
 )
+from utils import get_config, hoje_br
 
 # Regras de prazo em dias antes do vencimento
 REGRAS_ALERTA = [
@@ -19,21 +20,18 @@ REGRAS_ALERTA = [
 
 
 def _get_secret_or_env(key: str, default: str = "") -> str:
-    try:
-        import streamlit as st
-        if hasattr(st, "secrets") and key in st.secrets:
-            val = st.secrets[key]
-            if val is not None:
-                return str(val)
-    except Exception:
-        pass
-    return os.getenv(key, default)
+    val = get_config(key, default)
+    return default if val is None else str(val)
+
+
+def smtp_configurado() -> bool:
+    return all(_get_secret_or_env(k) for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_DESTINATARIOS"))
 
 
 def calcular_dias_restantes(data_vencimento_iso: Optional[str], hoje: Optional[date] = None) -> Optional[int]:
     if not data_vencimento_iso:
         return None
-    hoje = hoje or date.today()
+    hoje = hoje or hoje_br()
     try:
         dt_venc = datetime.strptime(data_vencimento_iso, "%Y-%m-%d").date()
         return (dt_venc - hoje).days
@@ -53,9 +51,12 @@ def classificar_status_visual(dias_restantes: Optional[int], status_ferias: str 
     return "Verde", "Dentro do prazo"
 
 
-def avaliar_alertas_do_dia(hoje: Optional[date] = None) -> List[Dict[str, Any]]:
-    hoje = hoje or date.today()
-    funcionarios = listar_funcionarios(apenas_ativos=True)
+def avaliar_alertas_do_dia(
+    hoje: Optional[date] = None, funcionarios: Optional[List[Dict[str, Any]]] = None
+) -> List[Dict[str, Any]]:
+    hoje = hoje or hoje_br()
+    if funcionarios is None:
+        funcionarios = listar_funcionarios(apenas_ativos=True)
     disparos_pendentes: List[Dict[str, Any]] = []
 
     for f in funcionarios:
@@ -101,12 +102,13 @@ def enviar_email_alerta(itens_email: List[Dict[str, Any]]) -> Tuple[bool, str]:
         return False, "Credenciais SMTP não configuradas (verifique Secrets no Streamlit Cloud ou .env)."
 
     linhas_html = []
-    for item in itens_email:
+    for item in sorted(itens_email, key=lambda x: x["dias_restantes"]):
         f = item["funcionario"]
         dt_br = datetime.strptime(item["data_vencimento"], "%Y-%m-%d").strftime("%d/%m/%Y")
         linhas_html.append(
             f"<tr>"
-            f"<td style='padding:8px;border:1px solid #ddd;'>{f['nome']}</td>"
+            f"<td style='padding:8px;border:1px solid #ddd;'>{html.escape(f['nome'])}</td>"
+            f"<td style='padding:8px;border:1px solid #ddd;'>{html.escape(f.get('cargo_setor') or '-')}</td>"
             f"<td style='padding:8px;border:1px solid #ddd;'>{dt_br}</td>"
             f"<td style='padding:8px;border:1px solid #ddd;'><b>{item['dias_restantes']} dia(s)</b></td>"
             f"<td style='padding:8px;border:1px solid #ddd;'>{item['rotulo']}</td>"
@@ -122,6 +124,7 @@ def enviar_email_alerta(itens_email: List[Dict[str, Any]]) -> Tuple[bool, str]:
           <thead>
             <tr style="background-color: #1f4e78; color: white;">
               <th style="padding:8px;border:1px solid #ddd;text-align:left;">Funcionário</th>
+              <th style="padding:8px;border:1px solid #ddd;text-align:left;">Empresa / Setor</th>
               <th style="padding:8px;border:1px solid #ddd;text-align:left;">Vencimento</th>
               <th style="padding:8px;border:1px solid #ddd;text-align:left;">Dias Restantes</th>
               <th style="padding:8px;border:1px solid #ddd;text-align:left;">Tipo de Alerta</th>
@@ -205,15 +208,16 @@ def disparar_popup_sistema(itens_popup: List[Dict[str, Any]]) -> Tuple[int, List
 
 def processar_notificacoes(executar_email: bool = True, executar_popup: bool = False) -> Dict[str, Any]:
     candidatos = avaliar_alertas_do_dia()
+    enviados = listar_alertas_enviados_chaves()
 
-    pendentes_email = [
-        c for c in candidatos
-        if not alerta_ja_enviado(c["funcionario"]["id"], c["data_vencimento"], c["tipo_alerta"], "EMAIL")
-    ]
-    pendentes_popup = [
-        c for c in candidatos
-        if not alerta_ja_enviado(c["funcionario"]["id"], c["data_vencimento"], c["tipo_alerta"], "POPUP")
-    ]
+    def _pendentes(canal: str) -> List[Dict[str, Any]]:
+        return [
+            c for c in candidatos
+            if (int(c["funcionario"]["id"]), c["data_vencimento"], c["tipo_alerta"], canal) not in enviados
+        ]
+
+    pendentes_email = _pendentes("EMAIL")
+    pendentes_popup = _pendentes("POPUP")
 
     res_email = (True, "Ignorado")
     if executar_email:
@@ -230,3 +234,28 @@ def processar_notificacoes(executar_email: bool = True, executar_popup: bool = F
         "popup_qtd": qtd_popup,
         "popup_mensagens": msgs_popup,
     }
+
+
+def enviar_email_teste() -> Tuple[bool, str]:
+    """Envia um e-mail simples para os destinatários configurados, só para validar o SMTP."""
+    if not smtp_configurado():
+        return False, "SMTP incompleto: preencha SMTP_HOST, SMTP_USER, SMTP_PASSWORD e EMAIL_DESTINATARIOS."
+    host = _get_secret_or_env("SMTP_HOST")
+    port = int(_get_secret_or_env("SMTP_PORT", "587") or "587")
+    user = _get_secret_or_env("SMTP_USER")
+    password = _get_secret_or_env("SMTP_PASSWORD")
+    destinatarios = [d.strip() for d in _get_secret_or_env("EMAIL_DESTINATARIOS").split(",") if d.strip()]
+    msg = MIMEText("Teste do Sistema de Controle de Férias: o envio de e-mails está funcionando.", "plain", "utf-8")
+    msg["Subject"] = "[RH - Férias] Teste de envio"
+    msg["From"] = user
+    msg["To"] = ", ".join(destinatarios)
+    try:
+        with smtplib.SMTP(host, port, timeout=20) as server:
+            server.starttls()
+            server.login(user, password)
+            server.sendmail(user, destinatarios, msg.as_string())
+        return True, f"E-mail de teste enviado para {', '.join(destinatarios)}."
+    except smtplib.SMTPAuthenticationError:
+        return False, "Usuário/senha SMTP recusados. No Gmail, use uma *Senha de app* (não a senha normal)."
+    except Exception as e:
+        return False, f"Falha no envio: {e}"

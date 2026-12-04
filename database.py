@@ -4,7 +4,9 @@ import shutil
 import sqlite3
 import unicodedata
 from datetime import datetime
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Set, Tuple
+
+from utils import get_config, agora_br
 
 DB_PATH = os.getenv("DB_PATH", "data/controle_ferias.db")
 BACKUP_DIR = os.getenv("BACKUP_DIR", "backups")
@@ -12,13 +14,7 @@ BACKUP_DIR = os.getenv("BACKUP_DIR", "backups")
 
 def _get_database_url() -> str:
     """DATABASE_URL (Postgres/Supabase) via st.secrets ou variável de ambiente. Vazio = SQLite local."""
-    try:
-        import streamlit as st
-        if "DATABASE_URL" in st.secrets:
-            return str(st.secrets["DATABASE_URL"]).strip()
-    except Exception:
-        pass
-    return os.getenv("DATABASE_URL", "").strip()
+    return str(get_config("DATABASE_URL", "") or "").strip()
 
 
 def usando_postgres() -> bool:
@@ -179,7 +175,7 @@ def criar_backup(motivo: str = "manual") -> Optional[str]:
     if not os.path.exists(DB_PATH):
         return None
     os.makedirs(BACKUP_DIR, exist_ok=True)
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ts = agora_br().strftime("%Y%m%d_%H%M%S")
     dest = os.path.join(BACKUP_DIR, f"backup_{motivo}_{ts}.db")
     shutil.copy2(DB_PATH, dest)
     return dest
@@ -194,11 +190,11 @@ def _backup_postgres_json(motivo: str) -> Optional[str]:
     for t in ("funcionarios", "historico_alertas", "historico_alteracoes", "logs_importacao"):
         cur.execute(f"SELECT * FROM {t}")
         snapshot[t] = [dict(r) for r in cur.fetchall()]
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ts = agora_br().strftime("%Y%m%d_%H%M%S")
     nome = f"backup_{motivo}_{ts}"
     cur.execute(
         "INSERT INTO backups_json (nome, conteudo, criado_em) VALUES (?, ?, ?)",
-        (nome, json.dumps(snapshot, default=str, ensure_ascii=False), datetime.now().isoformat()),
+        (nome, json.dumps(snapshot, default=str, ensure_ascii=False), agora_br().isoformat(timespec='seconds')),
     )
     # mantém só os 30 backups mais recentes
     cur.execute("DELETE FROM backups_json WHERE id NOT IN (SELECT id FROM backups_json ORDER BY id DESC LIMIT 30)")
@@ -254,20 +250,29 @@ def registrar_alteracao(cur: sqlite3.Cursor, func_id: int, campo: str, ant: Any,
         cur.execute("""
             INSERT INTO historico_alteracoes (funcionario_id, campo, valor_anterior, valor_novo, origem, alterado_em)
             VALUES (?, ?, ?, ?, ?, ?)
-        """, (func_id, campo, str(ant or ""), str(novo or ""), origem, datetime.now().isoformat()))
+        """, (func_id, campo, str(ant or ""), str(novo or ""), origem, agora_br().isoformat(timespec='seconds')))
 
 
-def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome: str) -> Dict[str, Any]:
+def upsert_funcionarios_importacao(
+    registros: List[Dict[str, Any]], arquivo_nome: str, inativar_ausentes: bool = False
+) -> Dict[str, Any]:
+    """
+    Grava/atualiza os registros lidos do PDF.
+    inativar_ausentes=True: quem está ativo numa empresa presente no PDF mas não aparece mais nele
+    é marcado como inativo (desligado). Empresas que não vieram no arquivo não são tocadas.
+    """
     init_db()
     backup_path = criar_backup("pre_importacao")
     conn = get_connection()
     cur = conn.cursor()
-    agora = datetime.now().isoformat()
+    agora = agora_br().isoformat(timespec='seconds')
 
     novos = 0
     atualizados = 0
     pendentes = 0
     ids_afetados_agenda: List[int] = []
+    chaves_processadas: Set[str] = set()
+    empresas_no_arquivo: Set[str] = set()
 
     for reg in registros:
         nome = reg.get("nome", "").strip()
@@ -277,6 +282,10 @@ def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome
         data_adm = reg.get("data_admissao")
         cargo_setor = reg.get("cargo_setor")
         chave = gerar_chave_unica(nome, data_adm, matricula, cargo_setor)
+        chaves_processadas.add(chave)
+        emp = _extrair_prefixo_empresa(cargo_setor)
+        if emp:
+            empresas_no_arquivo.add(emp)
 
         if reg.get("conferencia_manual"):
             pendentes += 1
@@ -372,6 +381,18 @@ def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome
             if mudou_vencimento or (reg.get("data_vencimento") and not existente["google_event_id"]):
                 ids_afetados_agenda.append(func_id)
 
+    inativados = 0
+    if inativar_ausentes and empresas_no_arquivo:
+        cur.execute("SELECT id, chave_unica, cargo_setor FROM funcionarios WHERE ativo = 1")
+        for row in cur.fetchall():
+            if row["chave_unica"] in chaves_processadas:
+                continue
+            if _extrair_prefixo_empresa(row["cargo_setor"]) not in empresas_no_arquivo:
+                continue
+            registrar_alteracao(cur, row["id"], "ativo", "1", "0", f"Ausente no PDF: {arquivo_nome}")
+            cur.execute("UPDATE funcionarios SET ativo = 0, atualizado_em = ? WHERE id = ?", (agora, row["id"]))
+            inativados += 1
+
     cur.execute("""
         INSERT INTO logs_importacao (
             arquivo_nome, total_lidos, novos, atualizados, pendentes_conferencia, backup_gerado, importado_em
@@ -386,6 +407,7 @@ def upsert_funcionarios_importacao(registros: List[Dict[str, Any]], arquivo_nome
         "novos": novos,
         "atualizados": atualizados,
         "pendentes_conferencia": pendentes,
+        "inativados": inativados,
         "backup_gerado": backup_path,
         "ids_afetados_agenda": list(set(ids_afetados_agenda)),
     }
@@ -404,7 +426,16 @@ def listar_funcionarios(apenas_ativos: bool = True) -> List[Dict[str, Any]]:
     return rows
 
 
+CAMPOS_EDITAVEIS = {
+    "status_ferias", "data_vencimento", "data_admissao", "periodo_aquisitivo_inicio",
+    "periodo_aquisitivo_fim", "conferencia_manual", "motivo_conferencia", "observacoes", "ativo",
+}
+
+
 def atualizar_funcionario_manual(func_id: int, dados: Dict[str, Any]) -> None:
+    dados = {k: v for k, v in dados.items() if k in CAMPOS_EDITAVEIS}
+    if not dados:
+        return
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("SELECT * FROM funcionarios WHERE id = ?", (func_id,))
@@ -418,7 +449,7 @@ def atualizar_funcionario_manual(func_id: int, dados: Dict[str, Any]) -> None:
             registrar_alteracao(cur, func_id, k, ant[k], v, "Edição Manual Painel")
 
     campos_sql = ", ".join([f"{k} = ?" for k in dados.keys()])
-    valores = list(dados.values()) + [datetime.now().isoformat(), func_id]
+    valores = list(dados.values()) + [agora_br().isoformat(timespec='seconds'), func_id]
     cur.execute(f"UPDATE funcionarios SET {campos_sql}, atualizado_em = ? WHERE id = ?", valores)
     conn.commit()
     conn.close()
@@ -445,7 +476,7 @@ def registrar_alerta_enviado(
         INSERT OR IGNORE INTO historico_alertas (
             funcionario_id, data_vencimento_ref, tipo_alerta, canal, destinatario, enviado_em, detalhes
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (func_id, data_vencimento_ref, tipo_alerta, canal, destinatario, datetime.now().isoformat(), detalhes))
+    """, (func_id, data_vencimento_ref, tipo_alerta, canal, destinatario, agora_br().isoformat(timespec='seconds'), detalhes))
     conn.commit()
     conn.close()
 
@@ -478,3 +509,39 @@ def listar_historico_alteracoes() -> List[Dict[str, Any]]:
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
     return rows
+
+
+def listar_alertas_enviados_chaves() -> Set[Tuple[int, str, str, str]]:
+    """Todas as chaves (funcionario_id, vencimento, tipo, canal) já enviadas, numa única consulta."""
+    init_db()
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT funcionario_id, data_vencimento_ref, tipo_alerta, canal FROM historico_alertas")
+    chaves = {(int(r["funcionario_id"]), r["data_vencimento_ref"], r["tipo_alerta"], r["canal"]) for r in cur.fetchall()}
+    conn.close()
+    return chaves
+
+
+def listar_logs_importacao(limite: int = 50) -> List[Dict[str, Any]]:
+    init_db()
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM logs_importacao ORDER BY id DESC LIMIT ?", (int(limite),))
+    rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return rows
+
+
+def historico_funcionario(func_id: int) -> Dict[str, List[Dict[str, Any]]]:
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM historico_alteracoes WHERE funcionario_id = ? ORDER BY id DESC", (func_id,))
+    alteracoes = [dict(r) for r in cur.fetchall()]
+    cur.execute("SELECT * FROM historico_alertas WHERE funcionario_id = ? ORDER BY id DESC", (func_id,))
+    alertas = [dict(r) for r in cur.fetchall()]
+    conn.close()
+    return {"alteracoes": alteracoes, "alertas": alertas}
+
+
+def reativar_funcionario(func_id: int) -> None:
+    atualizar_funcionario_manual(func_id, {"ativo": 1})

@@ -5,3 +5,4 @@ credentials/
 data/
 backups/
 .streamlit/secrets.toml
+*.whl

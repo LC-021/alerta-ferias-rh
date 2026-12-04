@@ -2,6 +2,15 @@
 
 Sistema completo em Python para leitura multipágina de PDFs de férias, banco de dados estruturado com backup e auditoria, painel visual interativo, integração automática com Google Agenda e disparos de alertas (E-mail em nuvem + Pop-up local) em **3 meses**, **3 dias** e **1 dia** antes do vencimento.
 
+## Funcionalidades do painel
+
+- **Painel:** faróis por prazo, filtros na barra lateral (empresa, farol, status, janela de vencimento, busca), clique na linha para ver detalhes, exportação para Excel formatada.
+- **Importar PDF:** lê o relatório, mostra uma **prévia** antes de gravar, faz backup e (opcional) marca como inativo quem saiu da empresa.
+- **Funcionário:** edição com calendário (datas em DD/MM/AAAA) e histórico individual de alterações e alertas.
+- **Projeção:** gráfico de vencimentos por mês e por empresa.
+- **Configurações:** status das integrações e botões de teste (e-mail, Google Agenda, backup).
+- **Login:** defina `APP_PASSWORD` nos Secrets para exigir senha.
+
 ## Estrutura do Projeto
 
 - `app.py`: Painel de controle visual (Streamlit) com faróis Verde/Amarelo/Vermelho, filtros, importação de PDF, projeção mensal, histórico e exportação para Excel.
@@ -9,6 +18,8 @@ Sistema completo em Python para leitura multipágina de PDFs de férias, banco d
 - `database.py`: Banco SQLite estruturado (`funcionarios`, `historico_alertas`, `historico_alteracoes`, `logs_importacao`), atualização incremental sem duplicidade e backup automático.
 - `google_calendar_sync.py`: Criação e atualização automática de eventos no Google Agenda.
 - `notifier.py`: Motor de regras de prazo (90 dias, 3 dias, 1 dia), bloqueio de reenvio duplicado, envio de e-mail HTML e pop-up nativo.
+- `utils.py`: configuração (Secrets/.env), fuso de Brasília e formatação de datas.
+- `tests/`: testes automáticos (`pip install pytest && pytest -q`).
 - `automation_job.py`: Script headless para execução diária agendada em nuvem.
 - `.github/workflows/diario_ferias.yml`: Pipeline GitHub Actions para execução automática diária às 08:00 (Brasília).
 

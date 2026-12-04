@@ -1,0 +1,54 @@
+"""Testes rápidos: `pip install pytest` e rode `pytest -q` na raiz do projeto."""
+import importlib
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pdf_parser import _interpretar_linha_nasajon  # noqa: E402
+
+CTX = "Emp 4044 - STUDIO DO SONO"
+
+
+def _ler(celulas):
+    return _interpretar_linha_nasajon(celulas, " | ".join(celulas), CTX)
+
+
+def test_remove_depto_colado_no_nome():
+    r = _ler(["0001", "Carlos Renato D E Abreu Costa 0001", "01/02/2020", "01/02/2025", "31/01/2026", "31/01/2026", "31/12/2026"])
+    assert r["nome"] == "Carlos Renato de Abreu Costa"
+    assert r["cargo_setor"].endswith("Depto 0001")
+
+
+def test_junta_letra_solta_e_preserva_conectivo_e():
+    assert _ler(["0016", "Ana Silv A", "0002", "10/03/2021", "10/03/2025", "09/03/2026", "09/02/2027"])["nome"] == "Ana Silva"
+    assert _ler(["0005", "Maria E Silva", "01", "05/05/2019", "05/05/2025", "04/05/2026", "04/04/2027"])["nome"] == "Maria e Silva"
+
+
+def test_codigo_e_nome_na_mesma_celula():
+    r = _ler(["TRF0005   Joao Pedro", "01/01/2022", "01/01/2025", "31/12/2025", "31/12/2025", "30/11/2026"])
+    assert r["matricula"] == "TRF0005" and r["nome"] == "Joao Pedro"
+
+
+def test_usa_data_limite_quando_ha_cinco_datas():
+    r = _ler(["0001", "Fulano Tal", "01/02/2020", "01/02/2025", "31/01/2026", "31/01/2026", "31/12/2026"])
+    assert r["data_vencimento"] == "2026-12-31"
+
+
+def test_chave_unica_separa_empresas_e_inativa_ausentes(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setenv("BACKUP_DIR", str(tmp_path / "bk"))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    import database
+    db = importlib.reload(database)
+    regs = [
+        {"matricula": "0001", "nome": "A", "cargo_setor": "Emp 4044 - X | Depto 01", "data_vencimento": "2027-01-01"},
+        {"matricula": "0001", "nome": "B", "cargo_setor": "Emp 0007 - Y | Depto 01", "data_vencimento": "2027-01-01"},
+        {"matricula": "0002", "nome": "C", "cargo_setor": "Emp 4044 - X | Depto 01", "data_vencimento": "2027-01-01"},
+    ]
+    assert db.upsert_funcionarios_importacao(regs, "a.pdf")["novos"] == 3
+    # novo PDF só da empresa 4044, sem o funcionário C -> C inativa, B (outra empresa) fica
+    res = db.upsert_funcionarios_importacao([regs[0]], "b.pdf", inativar_ausentes=True)
+    assert res["inativados"] == 1
+    ativos = {f["nome"] for f in db.listar_funcionarios()}
+    assert ativos == {"A", "B"}

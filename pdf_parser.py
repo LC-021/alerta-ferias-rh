@@ -144,6 +144,11 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
     if len(datas_encontradas) < 2:
         return None
 
+    # código e nome na mesma célula ("0001   Carlos ...") -> separa
+    m_cod = re.match(r"^((?:TRF)?\d{1,10})\s+(.+)$", itens[0], re.IGNORECASE)
+    if m_cod and not REGEX_DATA.match(itens[0]):
+        itens = [m_cod.group(1), m_cod.group(2)] + itens[1:]
+
     matricula: Optional[str] = None
     idx_inicio_nome = 0
     if REGEX_CODIGO.match(itens[0]):
@@ -188,7 +193,15 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
     conc_inicio = None
     data_vencimento = None
 
-    if len(isos) >= 4:
+    if len(isos) >= 5:
+        # Admissão | Aquisitivo início | Aquisitivo fim | Vencimento | Data Limite para Férias | (Próxima Férias)
+        # O alerta deve mirar a DATA LIMITE (prazo para conceder sem pagar em dobro).
+        data_admissao = isos[0]
+        aq_inicio = isos[1]
+        aq_fim = isos[2]
+        conc_inicio = isos[3]
+        data_vencimento = isos[4]
+    elif len(isos) == 4:
         data_admissao = isos[0]
         aq_inicio = isos[1]
         aq_fim = isos[2]
