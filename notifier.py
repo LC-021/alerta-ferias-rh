@@ -39,16 +39,27 @@ def calcular_dias_restantes(data_vencimento_iso: Optional[str], hoje: Optional[d
         return None
 
 
+def _texto_prazo(dias: int) -> str:
+    if dias < 0:
+        n = abs(dias)
+        return f"Vencida há {n} dia" + ("" if n == 1 else "s")
+    if dias == 0:
+        return "Vence hoje"
+    if dias == 1:
+        return "Vence amanhã"
+    return f"Vence em {dias} dias"
+
+
 def classificar_status_visual(dias_restantes: Optional[int], status_ferias: str = "") -> Tuple[str, str]:
     if status_ferias in ("Concedida", "Concluída"):
-        return "Verde", "Concedida/Concluída"
+        return "Verde", f"Férias {status_ferias.lower()}s"
     if dias_restantes is None:
-        return "Amarelo", "Sem data"
-    if dias_restantes < 0 or dias_restantes <= 30:
-        return "Vermelho", "Vencida" if dias_restantes < 0 else "Crítico (<=30d)"
+        return "Amarelo", "Sem data limite"
+    if dias_restantes <= 30:
+        return "Vermelho", _texto_prazo(dias_restantes)
     if dias_restantes <= 90:
-        return "Amarelo", "Próximo do vencimento"
-    return "Verde", "Dentro do prazo"
+        return "Amarelo", _texto_prazo(dias_restantes)
+    return "Verde", "No prazo"
 
 
 def avaliar_alertas_do_dia(
