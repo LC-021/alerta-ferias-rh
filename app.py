@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -43,31 +44,57 @@ from planilha_parser import extrair_ferias_planilha  # noqa: E402
 from utils import fmt_br, get_config, hoje_br, iso_para_date  # noqa: E402
 
 STATUS_OPCOES = ["Não Programada", "Programada", "Concedida", "Concluída"]
-CORES_FAROL = {"Vermelho": "#fde2e1", "Amarelo": "#fff4cc", "Verde": "#dff5e3"}
+CORES_FAROL = {"Vermelho": "#fde2e1", "Amarelo": "#fff4cc", "Verde": "#dff5e3"}  # Excel e modo claro
+CORES_FAROL_ESCURO = {"Vermelho": "#5a2321", "Amarelo": "#574614", "Verde": "#1f4a2c"}
 EMOJI_FAROL = {"Vermelho": "🔴", "Amarelo": "🟡", "Verde": "🟢"}
 
 st.set_page_config(page_title="Controle de Férias | RH", page_icon="📅", layout="wide")
+
+def tema_escuro() -> bool:
+    try:
+        return st.context.theme.type == "dark"
+    except Exception:
+        return False
+
 
 st.markdown(
     """
     <style>
       .block-container {padding-top: 1.6rem; padding-bottom: 2rem;}
       div[data-testid="stMetric"] {
-          background: #ffffff; border: 1px solid #e6e9ef; border-radius: 12px;
-          padding: 14px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04);
+          background: rgba(128,128,128,.06); border: 1px solid rgba(128,128,128,.25); border-radius: 12px;
+          padding: 14px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.06);
       }
-      div[data-testid="stMetricLabel"] p {font-size: .85rem; color: #5b6475;}
+      div[data-testid="stMetricLabel"] p {font-size: .85rem; opacity: .75;}
       .st-key-kpi-red div[data-testid="stMetric"] {border-left: 5px solid #d93025;}
       .st-key-kpi-yel div[data-testid="stMetric"] {border-left: 5px solid #f2b705;}
       .st-key-kpi-grn div[data-testid="stMetric"] {border-left: 5px solid #1e8e3e;}
-      .subtle {color: #5b6475; font-size: .9rem;}
+      .subtle {opacity: .72; font-size: .9rem;}
       .pill {display:inline-block; padding:2px 10px; border-radius:999px; font-size:.8rem; font-weight:600;}
-      .pill-ok {background:#dff5e3; color:#1e6b34;} .pill-warn {background:#fff4cc; color:#7a5b00;}
-      .pill-err {background:#fde2e1; color:#a1261b;}
+      .pill-ok   {background: rgba(30,142,62,.16);  color: #2e9e52;}
+      .pill-warn {background: rgba(242,183,5,.18);  color: #b8860b;}
+      .pill-err  {background: rgba(217,48,37,.16);  color: #d93025;}
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+
+def botao_tema() -> None:
+    """Alterna o tema nativo do Streamlit (vale para tabelas e gráficos também) e recarrega a página."""
+    escuro = tema_escuro()
+    if st.button("☀️ Modo claro" if escuro else "🌙 Modo escuro", width="stretch", key="btn_tema"):
+        novo = "Light" if escuro else "Dark"
+        components.html(
+            f"""<script>
+            const app = window.parent;
+            const chave = "stActiveTheme-" + app.location.pathname + "-v2";
+            app.localStorage.setItem(chave, JSON.stringify("{novo}"));
+            app.location.reload();
+            </script>""",
+            height=0,
+        )
+
 
 
 # ---------------------------------------------------------------- login
@@ -158,7 +185,8 @@ def montar_dataframe(funcionarios: List[Dict[str, Any]]) -> pd.DataFrame:
 
 def colorir_linhas(df: pd.DataFrame):
     def _estilo(row):
-        cor = CORES_FAROL.get(row["Cor"], "#f1f3f4")
+        cores = CORES_FAROL_ESCURO if tema_escuro() else CORES_FAROL
+        cor = cores.get(row["Cor"], "rgba(128,128,128,.12)")
         return [f"background-color: {cor}" if c in ("Farol", "Dias") else "" for c in row.index]
     return df.style.apply(_estilo, axis=1)
 
@@ -249,6 +277,7 @@ _preparar_banco()
 with st.sidebar:
     st.markdown("### 📅 Controle de Férias")
     st.caption(f"Hoje: {hoje_br().strftime('%d/%m/%Y')}")
+    botao_tema()
     mostrar_inativos = st.toggle("Mostrar inativos/desligados", value=False)
 
 df_total = montar_dataframe(carregar_funcionarios(mostrar_inativos))
