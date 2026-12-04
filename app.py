@@ -162,35 +162,64 @@ def colorir_linhas(df: pd.DataFrame):
     return df.style.apply(_estilo, axis=1)
 
 
-def gerar_excel(df: pd.DataFrame) -> bytes:
+def _nome_aba(texto: str, usados: set) -> str:
+    import re as _re
+    base = _re.sub(r"[\[\]:*?/\\]", "", texto).replace("Emp ", "")[:31].strip() or "Empresa"
+    nome, i = base, 2
+    while nome in usados:
+        sufixo = f" ({i})"
+        nome, i = base[: 31 - len(sufixo)] + sufixo, i + 1
+    usados.add(nome)
+    return nome
+
+
+def _escrever_aba(writer, df: pd.DataFrame, nome_aba: str) -> None:
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    export = df.drop(columns=["ID", "Cor", "Ativo"], errors="ignore").copy()
+    export = df.drop(columns=["ID", "Cor", "Ativo", "Motivo conferência"], errors="ignore").copy()
     export["Conferir"] = export["Conferir"].map({True: "Sim", False: "Não"})
+    export.to_excel(writer, index=False, sheet_name=nome_aba)
+    ws = writer.sheets[nome_aba]
+    cab = PatternFill("solid", fgColor="1F4E78")
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = cab
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    fills = {k: PatternFill("solid", fgColor=v.lstrip("#").upper()) for k, v in CORES_FAROL.items()}
+    for i, cor in enumerate(df["Cor"].tolist(), start=2):
+        if cor in fills:
+            ws.cell(row=i, column=1).fill = fills[cor]
+    for idx, col in enumerate(export.columns, start=1):
+        letra = get_column_letter(idx)
+        if col in ("Admissão", "Aquisitivo início", "Aquisitivo fim", "Vencimento"):
+            for c in ws[letra][1:]:
+                c.number_format = "DD/MM/YYYY"
+        largura = max([len(str(col))] + [len(str(v)) for v in export[col].head(300)])
+        ws.column_dimensions[letra].width = min(max(largura + 2, 10), 45)
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+
+def gerar_excel(df: pd.DataFrame, por_empresa: bool = True) -> bytes:
+    """Aba 'Todas' + (opcional) uma aba por empresa, já com cores do farol e datas BR."""
     buf = io.BytesIO()
+    usados: set = set()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        export.to_excel(writer, index=False, sheet_name="Controle de Férias")
-        ws = writer.sheets["Controle de Férias"]
-        cab = PatternFill("solid", fgColor="1F4E78")
-        for cell in ws[1]:
-            cell.font = Font(bold=True, color="FFFFFF")
-            cell.fill = cab
-            cell.alignment = Alignment(horizontal="center", vertical="center")
-        fills = {k: PatternFill("solid", fgColor=v.lstrip("#").upper()) for k, v in CORES_FAROL.items()}
-        for i, cor in enumerate(df["Cor"].tolist(), start=2):
-            if cor in fills:
-                ws.cell(row=i, column=1).fill = fills[cor]
-        for idx, col in enumerate(export.columns, start=1):
-            letra = get_column_letter(idx)
-            if col in ("Admissão", "Aquisitivo início", "Aquisitivo fim", "Vencimento"):
-                for c in ws[letra][1:]:
-                    c.number_format = "DD/MM/YYYY"
-            largura = max([len(str(col))] + [len(str(v)) for v in export[col].head(300)])
-            ws.column_dimensions[letra].width = min(max(largura + 2, 10), 45)
-        ws.freeze_panes = "A2"
-        ws.auto_filter.ref = ws.dimensions
+        _escrever_aba(writer, df, _nome_aba("Todas as empresas", usados))
+        if por_empresa and not df.empty:
+            for emp in ordenar_empresas(df):
+                _escrever_aba(writer, df[df["Empresa"] == emp], _nome_aba(emp, usados))
     return buf.getvalue()
+
+
+def ordenar_empresas(df: pd.DataFrame) -> List[str]:
+    """Empresas mais urgentes primeiro (mais vermelhos, depois amarelos), depois por nome."""
+    resumo = df.groupby("Empresa")["Cor"].agg(
+        verm=lambda c: (c == "Vermelho").sum(), amar=lambda c: (c == "Amarelo").sum()
+    ).reset_index()
+    resumo = resumo.sort_values(["verm", "amar", "Empresa"], ascending=[False, False, True])
+    return resumo["Empresa"].tolist()
 
 
 COLUNAS_TABELA = {
@@ -358,46 +387,74 @@ aba_painel, aba_importar, aba_func, aba_proj, aba_hist, aba_cfg = st.tabs([
 ])
 
 # ---------------------------------------------------------------- painel
+def mostrar_detalhe(linha: pd.Series) -> None:
+    with st.container(border=True):
+        a, b, c = st.columns([2, 1, 1])
+        a.markdown(f"#### {linha['Nome']}")
+        a.caption(f"{linha['Empresa']} · Depto {linha['Depto']} · Matrícula {linha['Matrícula']}")
+        b.metric("Data limite", linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-")
+        c.metric("Dias restantes", "-" if pd.isna(linha["Dias"]) else int(linha["Dias"]))
+        if linha["Motivo conferência"]:
+            st.warning(f"Conferir: {linha['Motivo conferência']}")
+        st.caption("Para editar, abra a aba **👤 Funcionário** — ele já vai estar selecionado.")
+        st.session_state["func_selecionado"] = int(linha["ID"])
+
+
 with aba_painel:
     if df_total.empty:
         st.info("Nenhum funcionário cadastrado ainda. Vá na aba **📥 Importar PDF** e envie o relatório do Nasajon.")
     else:
-        c1, c2 = st.columns([4, 1])
+        c1, c2, c3 = st.columns([3, 1.2, 1], vertical_alignment="center")
         c1.markdown(f"<span class='subtle'>{len(df_view)} de {len(df_total)} funcionário(s) · "
+                    f"{df_view['Empresa'].nunique() if not df_view.empty else 0} empresa(s) · "
                     "clique numa linha para ver os detalhes</span>", unsafe_allow_html=True)
-        c2.download_button(
+        agrupar = c2.toggle("Separar por empresa", value=True)
+        c3.download_button(
             "📥 Exportar Excel",
-            data=gerar_excel(df_view),
+            data=gerar_excel(df_view, por_empresa=agrupar),
             file_name=f"controle_ferias_{hoje_br().strftime('%Y%m%d')}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             width="stretch",
             disabled=df_view.empty,
+            help="Uma aba com todos e, com 'Separar por empresa' ligado, uma aba para cada empresa.",
         )
         colunas = ["Farol", "Matrícula", "Nome", "Empresa", "Depto", "Admissão",
                    "Aquisitivo fim", "Vencimento", "Dias", "Status", "Conferir", "Observações", "Cor"]
-        evento = st.dataframe(
-            colorir_linhas(df_view[colunas]),
-            column_config={**COLUNAS_TABELA, "Cor": None},
-            hide_index=True,
-            width="stretch",
-            height=min(38 * (len(df_view) + 1) + 4, 620),
-            on_select="rerun",
-            selection_mode="single-row",
-            key="tabela_painel",
-        )
-        sel = evento.selection.rows if evento and evento.selection else []
-        if sel:
-            linha = df_view.iloc[sel[0]]
-            with st.container(border=True):
-                a, b, c = st.columns([2, 1, 1])
-                a.markdown(f"#### {linha['Nome']}")
-                a.caption(f"{linha['Empresa']} · Depto {linha['Depto']} · Matrícula {linha['Matrícula']}")
-                b.metric("Vencimento", linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-")
-                c.metric("Dias restantes", "-" if pd.isna(linha["Dias"]) else int(linha["Dias"]))
-                if linha["Motivo conferência"]:
-                    st.warning(f"Conferir: {linha['Motivo conferência']}")
-                st.caption("Para editar, abra a aba **👤 Funcionário** — ele já vai estar selecionado.")
-                st.session_state["func_selecionado"] = int(linha["ID"])
+        cfg = {**COLUNAS_TABELA, "Cor": None, "Vencimento": st.column_config.DateColumn("Data limite", format="DD/MM/YYYY")}
+        selecionada = None
+
+        if df_view.empty:
+            st.info("Nenhum funcionário com esses filtros.")
+        elif not agrupar:
+            ev = st.dataframe(
+                colorir_linhas(df_view[colunas]), column_config=cfg, hide_index=True, width="stretch",
+                height=min(35 * (len(df_view) + 1) + 3, 620),
+                on_select="rerun", selection_mode="single-row", key="tabela_painel",
+            )
+            if ev.selection.rows:
+                selecionada = df_view.iloc[ev.selection.rows[0]]
+        else:
+            cfg_emp = {**cfg, "Empresa": None}
+            for emp in ordenar_empresas(df_view):
+                g = df_view[df_view["Empresa"] == emp].reset_index(drop=True)
+                v = int((g["Cor"] == "Vermelho").sum())
+                am = int((g["Cor"] == "Amarelo").sum())
+                vd = int((g["Cor"] == "Verde").sum())
+                selos = " · ".join(x for x in [f"🔴 {v}" if v else "", f"🟡 {am}" if am else "", f"🟢 {vd}" if vd else ""] if x)
+                titulo = f"**{emp}** — {len(g)} funcionário(s)  ·  {selos}"
+                with st.expander(titulo, expanded=v > 0 or len(df_view["Empresa"].unique()) == 1):
+                    ev = st.dataframe(
+                        colorir_linhas(g[colunas]), column_config=cfg_emp, hide_index=True, width="stretch",
+                        height=min(35 * (len(g) + 1) + 3, 520),
+                        on_select="rerun", selection_mode="single-row", key=f"tabela_emp_{emp}",
+                    )
+                    if ev.selection.rows:
+                        selecionada = g.iloc[ev.selection.rows[0]]
+                        mostrar_detalhe(selecionada)
+                        selecionada = None  # já mostrado dentro do bloco da empresa
+
+        if selecionada is not None:
+            mostrar_detalhe(selecionada)
 
 # ---------------------------------------------------------------- importar
 with aba_importar:

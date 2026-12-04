@@ -224,15 +224,10 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
     conc_inicio = None
     data_vencimento = None
 
-    if len(isos) >= 5:
-        # Admissão | Aquisitivo início | Aquisitivo fim | Vencimento | Data Limite para Férias | (Próxima Férias)
-        # O alerta deve mirar a DATA LIMITE (prazo para conceder sem pagar em dobro).
-        data_admissao = isos[0]
-        aq_inicio = isos[1]
-        aq_fim = isos[2]
-        conc_inicio = isos[3]
-        data_vencimento = isos[4]
-    elif len(isos) == 4:
+    if len(isos) >= 4:
+        # Layout Nasajon: Admissão | Período Aquisitivo (início) | Vencimento (fim do aquisitivo) |
+        # Data Limite para Férias | ... | Próxima Férias (opcional, ignorada)
+        # O alerta mira a DATA LIMITE (4ª data).
         data_admissao = isos[0]
         aq_inicio = isos[1]
         aq_fim = isos[2]

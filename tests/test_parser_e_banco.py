@@ -30,9 +30,9 @@ def test_codigo_e_nome_na_mesma_celula():
     assert r["matricula"] == "TRF0005" and r["nome"] == "Joao Pedro"
 
 
-def test_usa_data_limite_quando_ha_cinco_datas():
-    r = _ler(["0001", "Fulano Tal", "01/02/2020", "01/02/2025", "31/01/2026", "31/01/2026", "31/12/2026"])
-    assert r["data_vencimento"] == "2026-12-31"
+def test_usa_data_limite_e_ignora_proxima_ferias():
+    r = _ler(["0168", "Danielle Barbosa Lima", "0002", "15/07/2019", "07/09/2024", "06/09/2025", "08/08/2026", "0", "1.995,85", "09/03/2026", "30", "10"])
+    assert r["data_vencimento"] == "2026-08-08" and r["periodo_aquisitivo_fim"] == "2025-09-06"
 
 
 def test_chave_unica_separa_empresas_e_inativa_ausentes(tmp_path, monkeypatch):
