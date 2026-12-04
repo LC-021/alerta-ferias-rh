@@ -216,8 +216,11 @@ def _extrair_prefixo_empresa(cargo_setor: Optional[str]) -> str:
     if not cargo_setor:
         return ""
     parte_emp = normalizar_texto(cargo_setor.split("|")[0])
-    m = re.match(r"EMP\s*(\w+)", parte_emp)
-    return f"EMP {m.group(1)}" if m else parte_emp
+    m = re.match(r"EMP\s*(\d+)\b", parte_emp)
+    if m:
+        return f"EMP {m.group(1)}"
+    # empresa só pelo nome (planilha sem código): usa o nome inteiro
+    return parte_emp
 
 
 def _chave_legada(nome, data_admissao, matricula, cargo_setor) -> str:
@@ -318,8 +321,9 @@ def upsert_funcionarios_importacao(
                     chave_unica, matricula, nome, cargo_setor, data_admissao,
                     periodo_aquisitivo_inicio, periodo_aquisitivo_fim,
                     periodo_concessivo_inicio, data_vencimento,
-                    conferencia_manual, motivo_conferencia, ativo, criado_em, atualizado_em
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    conferencia_manual, motivo_conferencia, status_ferias, observacoes,
+                    ativo, criado_em, atualizado_em
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """, (
                 chave,
                 matricula,
@@ -332,6 +336,8 @@ def upsert_funcionarios_importacao(
                 reg.get("data_vencimento"),
                 1 if reg.get("conferencia_manual") else 0,
                 reg.get("motivo_conferencia", ""),
+                reg.get("status_ferias") or "Não Programada",
+                reg.get("observacoes") or "",
                 agora,
                 agora,
             ))
@@ -387,6 +393,13 @@ def upsert_funcionarios_importacao(
                 agora,
                 func_id,
             ))
+
+            for campo_extra in ("status_ferias", "observacoes"):
+                novo_val = reg.get(campo_extra)
+                if novo_val and str(novo_val) != str(existente[campo_extra] or ""):
+                    registrar_alteracao(cur, func_id, campo_extra, existente[campo_extra], novo_val, f"Planilha: {arquivo_nome}")
+                    cur.execute(f"UPDATE funcionarios SET {campo_extra} = ? WHERE id = ?", (novo_val, func_id))
+                    houve_mudanca = True
 
             if houve_mudanca:
                 atualizados += 1

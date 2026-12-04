@@ -39,6 +39,7 @@ from notifier import (  # noqa: E402
     smtp_configurado,
 )
 from pdf_parser import extrair_ferias_pdf  # noqa: E402
+from planilha_parser import extrair_ferias_planilha  # noqa: E402
 from utils import fmt_br, get_config, hoje_br, iso_para_date  # noqa: E402
 
 STATUS_OPCOES = ["Não Programada", "Programada", "Concedida", "Concluída"]
@@ -179,6 +180,7 @@ def _escrever_aba(writer, df: pd.DataFrame, nome_aba: str) -> None:
 
     export = df.drop(columns=["ID", "Cor", "Ativo", "Motivo conferência"], errors="ignore").copy()
     export["Conferir"] = export["Conferir"].map({True: "Sim", False: "Não"})
+    export = export.rename(columns={"Farol": "Situação", "Vencimento": "Data limite", "Dias": "Dias restantes"})
     export.to_excel(writer, index=False, sheet_name=nome_aba)
     ws = writer.sheets[nome_aba]
     cab = PatternFill("solid", fgColor="1F4E78")
@@ -192,7 +194,7 @@ def _escrever_aba(writer, df: pd.DataFrame, nome_aba: str) -> None:
             ws.cell(row=i, column=1).fill = fills[cor]
     for idx, col in enumerate(export.columns, start=1):
         letra = get_column_letter(idx)
-        if col in ("Admissão", "Aquisitivo início", "Aquisitivo fim", "Vencimento"):
+        if col in ("Admissão", "Aquisitivo início", "Aquisitivo fim", "Data limite"):
             for c in ws[letra][1:]:
                 c.number_format = "DD/MM/YYYY"
         largura = max([len(str(col))] + [len(str(v)) for v in export[col].head(300)])
@@ -363,7 +365,7 @@ if not df_ativos.empty and (df_ativos["Empresa"] == "Sem empresa").any():
     n_sem = int((df_ativos["Empresa"] == "Sem empresa").sum())
     st.warning(
         f"{n_sem} funcionário(s) estão sem empresa identificada (importados pela versão antiga do leitor). "
-        "Reimporte o PDF na aba **📥 Importar PDF** marcando *“Marcar como inativo quem não aparece mais”* "
+        "Reimporte o PDF ou o Excel na aba **📥 Importar PDF** marcando a opção de inativar quem não aparece mais "
         "— o sistema corrige as empresas e mantém status, observações e histórico."
     )
 
@@ -458,20 +460,27 @@ with aba_painel:
 
 # ---------------------------------------------------------------- importar
 with aba_importar:
-    st.markdown("#### Importar relatório do Nasajon (Controle de Férias)")
-    st.caption("Envie o PDF → confira a prévia → confirme. Antes de gravar, um backup é feito automaticamente.")
+    st.markdown("#### Importar relatório do Nasajon (PDF) ou planilha Excel")
+    st.caption("Envie o PDF do Nasajon ou uma planilha (.xlsx, .xls, .csv) → confira a prévia → confirme. "
+               "Na planilha, precisa ter pelo menos as colunas **Nome** e **Data limite** (ou Vencimento); "
+               "Matrícula, Empresa, Depto, Admissão, Status e Observações são usadas se existirem. "
+               "Antes de gravar, um backup é feito automaticamente.")
     if st.session_state.get("import_msg"):
         st.success(st.session_state.pop("import_msg"))
         for _m in st.session_state.pop("import_avisos", []):
             st.warning(_m)
-    arquivo = st.file_uploader("Arquivo PDF", type=["pdf"], label_visibility="collapsed")
+    arquivo = st.file_uploader("Arquivo", type=["pdf", "xlsx", "xlsm", "xls", "csv"], label_visibility="collapsed")
 
     if arquivo is not None:
         if st.session_state.get("pdf_nome") != arquivo.name:
             st.session_state.pop("pdf_registros", None)
-        if st.button("🔍 Ler PDF", type="primary"):
-            with st.spinner("Lendo todas as páginas..."):
-                registros, avisos = extrair_ferias_pdf(arquivo)
+        eh_pdf = arquivo.name.lower().endswith(".pdf")
+        if st.button("🔍 Ler PDF" if eh_pdf else "🔍 Ler planilha", type="primary"):
+            with st.spinner("Lendo o arquivo..."):
+                if eh_pdf:
+                    registros, avisos = extrair_ferias_pdf(arquivo)
+                else:
+                    registros, avisos = extrair_ferias_planilha(arquivo, arquivo.name)
             st.session_state["pdf_registros"] = registros
             st.session_state["pdf_avisos"] = avisos
             st.session_state["pdf_nome"] = arquivo.name
@@ -499,7 +508,7 @@ with aba_importar:
                          height=min(35 * (len(prev) + 1) + 3, 420))
 
             inativar = st.checkbox(
-                "Marcar como inativo quem não aparece mais neste PDF (só nas empresas que vieram no arquivo)",
+                "Marcar como inativo quem não aparece mais neste arquivo (só nas empresas que vieram nele)",
                 help="Use quando o relatório for completo. Funcionários desligados saem dos alertas, mas o histórico fica guardado.",
             )
             sincronizar = st.checkbox("Sincronizar Google Agenda depois de gravar", value=google_configurado(),

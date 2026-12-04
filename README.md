@@ -5,7 +5,7 @@ Sistema completo em Python para leitura multipágina de PDFs de férias, banco d
 ## Funcionalidades do painel
 
 - **Painel:** faróis por prazo, filtros na barra lateral (empresa, farol, status, janela de vencimento, busca), clique na linha para ver detalhes, exportação para Excel formatada.
-- **Importar PDF:** lê o relatório, mostra uma **prévia** antes de gravar, faz backup e (opcional) marca como inativo quem saiu da empresa.
+- **Importar PDF ou Excel:** lê o relatório do Nasajon (PDF) ou uma planilha (.xlsx/.xls/.csv — inclusive o Excel exportado pelo painel), mostra uma **prévia** antes de gravar, faz backup e (opcional) marca como inativo quem saiu da empresa.
 - **Funcionário:** edição com calendário (datas em DD/MM/AAAA) e histórico individual de alterações e alertas.
 - **Projeção:** gráfico de vencimentos por mês e por empresa.
 - **Configurações:** status das integrações e botões de teste (e-mail, Google Agenda, backup).
@@ -18,6 +18,7 @@ Sistema completo em Python para leitura multipágina de PDFs de férias, banco d
 - `database.py`: Banco SQLite estruturado (`funcionarios`, `historico_alertas`, `historico_alteracoes`, `logs_importacao`), atualização incremental sem duplicidade e backup automático.
 - `google_calendar_sync.py`: Criação e atualização automática de eventos no Google Agenda.
 - `notifier.py`: Motor de regras de prazo (90 dias, 3 dias, 1 dia), bloqueio de reenvio duplicado, envio de e-mail HTML e pop-up nativo.
+- `planilha_parser.py`: importação de Excel/CSV com reconhecimento automático das colunas.
 - `utils.py`: configuração (Secrets/.env), fuso de Brasília e formatação de datas.
 - `tests/`: testes automáticos (`pip install pytest && pytest -q`).
 - `automation_job.py`: Script headless para execução diária agendada em nuvem.

@@ -77,3 +77,22 @@ def test_varias_empresas_na_mesma_pagina():
     regs, _ = extrair_ferias_pdf(caminho)
     emp = {r["nome"]: r["cargo_setor"].split(" - ")[0] for r in regs}
     assert emp == {"Carlos Renato de Abreu Costa": "Emp 4044", "Maria e Silva": "Emp 0007", "Ana Silva": "Emp 0007"}
+
+
+def test_importa_planilha_manual_com_titulo_e_datas_em_texto(tmp_path):
+    import pandas as pd
+    from planilha_parser import extrair_ferias_planilha
+    linhas = [
+        ["Controle de férias", None, None, None],
+        ["Código", "Funcionário", "Empresa", "Data Limite para Férias"],
+        [16, "CARLOS RENATO DE ABREU COSTA", "0007 - GUARDA MOVEIS", "01/09/2020"],
+        ["TRF0005", "Ana Silva", "4044", pd.Timestamp("2027-02-09")],
+    ]
+    arq = tmp_path / "manual.xlsx"
+    pd.DataFrame(linhas).to_excel(arq, header=False, index=False)
+    with open(arq, "rb") as f:
+        regs, _ = extrair_ferias_planilha(f, "manual.xlsx")
+    assert [(r["matricula"], r["nome"], r["cargo_setor"], r["data_vencimento"]) for r in regs] == [
+        ("0016", "Carlos Renato de Abreu Costa", "Emp 0007 - GUARDA MOVEIS", "2020-09-01"),
+        ("TRF0005", "Ana Silva", "Emp 4044", "2027-02-09"),
+    ]
