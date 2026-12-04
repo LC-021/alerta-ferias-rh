@@ -52,3 +52,28 @@ def test_chave_unica_separa_empresas_e_inativa_ausentes(tmp_path, monkeypatch):
     assert res["inativados"] == 1
     ativos = {f["nome"] for f in db.listar_funcionarios()}
     assert ativos == {"A", "B"}
+
+
+def test_varias_empresas_na_mesma_pagina():
+    """PDF sintético: 2 empresas na pág. 1 (cabeçalho com letras separadas) e continuação na pág. 2."""
+    pytest = __import__("pytest")
+    canvas_mod = pytest.importorskip("reportlab.pdfgen.canvas")
+    import tempfile
+    from pdf_parser import extrair_ferias_pdf
+    caminho = os.path.join(tempfile.mkdtemp(), "multi.pdf")
+    c = canvas_mod.Canvas(caminho, pagesize=(842, 595))
+    linhas_p1 = [
+        "Nasajon Persona Sql Controle de Férias", "STUDIO DO SONO LTDA",
+        "CNPJ: 12.345.678/0001-90 E m p r e s a : 4044",
+        "0001 Carlos Renato D E Abreu Costa 0001 01/02/2020 01/02/2025 a 31/01/2026 31/01/2026 31/12/2026",
+        "Quantidade: 1", "GUARDA MOVEIS LTDA", "CNPJ: 98.765.432/0001-10 Empresa: 0007",
+        "0001 Maria E Silva 01 05/05/2019 05/05/2025 a 04/05/2026 04/05/2026 04/04/2027",
+    ]
+    for i, t in enumerate(linhas_p1):
+        c.drawString(30, 560 - 16 * i, t)
+    c.showPage()
+    c.drawString(30, 560, "0016 Ana Silv A 0002 10/03/2021 10/03/2025 a 09/03/2026 09/03/2026 09/02/2027")
+    c.save()
+    regs, _ = extrair_ferias_pdf(caminho)
+    emp = {r["nome"]: r["cargo_setor"].split(" - ")[0] for r in regs}
+    assert emp == {"Carlos Renato de Abreu Costa": "Emp 4044", "Maria e Silva": "Emp 0007", "Ana Silva": "Emp 0007"}

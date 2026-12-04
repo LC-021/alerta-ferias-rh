@@ -6,8 +6,9 @@ import pdfplumber
 REGEX_DATA = re.compile(r"\b(\d{2}/\d{2}/\d{4})\b")
 REGEX_PERIODO = re.compile(r"(\d{2}/\d{2}/\d{4})\s*(?:a|ate|até|-|–)\s*(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
 REGEX_CODIGO = re.compile(r"^(?:TRF)?\d{1,10}$", re.IGNORECASE)
-REGEX_EMPRESA = re.compile(r"Empresa:\s*(\d+)")
-REGEX_CNPJ = re.compile(r"CNPJ:\s*([\d./-]+)")
+# tolerante a letras separadas ("E m p r e s a :"), "Emp.:", "Empresa 0007" etc.
+REGEX_EMPRESA = re.compile(r"\bE\s*m\s*p(?:\s*r\s*e\s*s\s*a)?\s*\.?\s*:?\s*(\d{1,6})\b", re.IGNORECASE)
+REGEX_CNPJ = re.compile(r"(\d{2}\.?\d{3}\.?\d{3}\s*/\s*\d{4}\s*-\s*\d{2})")
 REGEX_DEPTO_FIM = re.compile(r"\s+(\d{1,4})\s*$")
 
 PALAVRAS_IGNORAR = (
@@ -95,6 +96,36 @@ def _separar_depto_do_nome(texto: str) -> Tuple[str, Optional[str]]:
     if m:
         return texto[: m.start()].strip(" -|;:"), m.group(1)
     return texto, None
+
+
+def _detectar_empresa_na_linha(texto: str, linha_anterior: str) -> Optional[str]:
+    """Se a linha é um cabeçalho de empresa (tem CNPJ e/ou 'Empresa: XXXX'), devolve o contexto 'Emp XXXX - RAZÃO'."""
+    if not texto or REGEX_DATA.search(texto) and not REGEX_CNPJ.search(texto):
+        return None
+    m_cnpj = REGEX_CNPJ.search(texto)
+    m_emp = REGEX_EMPRESA.search(texto)
+    if not m_cnpj and not (m_emp and "EMPRESA" in re.sub(r"\s+", "", texto.upper())):
+        return None
+    codigo = m_emp.group(1) if m_emp else None
+    # razão social: texto da própria linha antes do CNPJ, senão a linha anterior
+    limpo = re.sub(r"\s+", " ", texto.replace("|", " ")).strip()
+    nome = ""
+    if m_cnpj:
+        antes = REGEX_CNPJ.split(limpo)[0]
+        antes = re.sub(r"(?i)\b(raz[aã]o\s*social|cnpj|empresa)\s*:?", " ", antes)
+        antes = REGEX_EMPRESA.sub(" ", antes)
+        nome = re.sub(r"\s+", " ", antes).strip(" -:|")
+    if len(nome) < 3 and linha_anterior and not _eh_linha_cabecalho(linha_anterior) and not REGEX_DATA.search(linha_anterior):
+        nome = re.sub(r"\s+", " ", linha_anterior.replace("|", " ")).strip(" -:|")
+    partes = []
+    if codigo:
+        partes.append(f"Emp {codigo}")
+    elif m_cnpj:
+        raiz_cnpj = re.sub(r"\D", "", m_cnpj.group(1))[:8]  # raiz do CNPJ como código
+        partes.append(f"Emp {raiz_cnpj}")
+    if nome and not any(k in nome.upper() for k in ("NASAJON", "PERSONA", "CONTROLE DE F")):
+        partes.append(nome[:60])
+    return " - ".join(partes) if partes else None
 
 
 def _formatar_nome_limpo(nome_bruto: str) -> str:
@@ -240,16 +271,39 @@ def _interpretar_linha_nasajon(celulas: List[str], texto_completo: str, contexto
     }
 
 
+def _chave_dedup(item: Dict[str, Any]) -> str:
+    return (
+        f"{item['cargo_setor'].upper()}|{item.get('matricula') or ''}|"
+        f"{item['nome'].upper()}|{item.get('data_vencimento')}|{item.get('periodo_aquisitivo_inicio')}"
+    )
+
+
 def extrair_ferias_pdf(caminho_ou_buffer) -> Tuple[List[Dict[str, Any]], List[str]]:
     """
-    Lê todas as páginas do PDF (incluindo relatórios multi-empresa do Nasajon)
-    usando extração de tabelas e fallback linha a linha.
+    Lê todas as páginas do PDF do Nasajon (multi-empresa).
+    Estratégia principal: texto linha a linha, na ordem da página — assim a troca de empresa
+    é detectada exatamente onde o cabeçalho aparece (mesmo com várias empresas por página).
+    Reserva: extração em tabela, só para páginas em que o texto não rendeu nenhum registro.
     Retorna (registros_extraidos, avisos_leitura).
     """
     registros: List[Dict[str, Any]] = []
     avisos: List[str] = []
     chaves_vistas = set()
     contexto_empresa = ""
+    linhas_sem_empresa = 0
+
+    def _registrar(item: Optional[Dict[str, Any]]) -> bool:
+        nonlocal linhas_sem_empresa
+        if not item:
+            return False
+        chave = _chave_dedup(item)
+        if chave in chaves_vistas:
+            return False
+        chaves_vistas.add(chave)
+        if not contexto_empresa:
+            linhas_sem_empresa += 1
+        registros.append(item)
+        return True
 
     with pdfplumber.open(caminho_ou_buffer) as pdf:
         if len(pdf.pages) == 0:
@@ -258,52 +312,50 @@ def extrair_ferias_pdf(caminho_ou_buffer) -> Tuple[List[Dict[str, Any]], List[st
 
         for idx_pag, page in enumerate(pdf.pages, start=1):
             texto_pag = page.extract_text() or ""
-            contexto_empresa = _extrair_contexto_empresa(texto_pag, contexto_empresa)
+            if not texto_pag.strip():
+                avisos.append(f"Página {idx_pag}: sem texto extraível (pode ser imagem escaneada).")
+                continue
+
             extraidos_pagina = 0
-
-            tabelas = page.extract_tables(
-                table_settings={
-                    "vertical_strategy": "text",
-                    "horizontal_strategy": "text",
-                    "snap_tolerance": 4,
-                }
-            ) or []
-
-            for tabela in tabelas:
-                for row in tabela:
-                    if not row:
-                        continue
-                    celulas = [str(c or "").replace("\n", " ").strip() for c in row]
-                    texto_linha = " | ".join([c for c in celulas if c])
-                    item = _interpretar_linha_nasajon(celulas, texto_linha, contexto_empresa)
-                    if item:
-                        chave_tmp = (
-                            f"{item['cargo_setor'].upper()}|{item.get('matricula') or ''}|"
-                            f"{item['nome'].upper()}|{item.get('data_vencimento')}|{item.get('periodo_aquisitivo_inicio')}"
-                        )
-                        if chave_tmp not in chaves_vistas:
-                            chaves_vistas.add(chave_tmp)
-                            registros.append(item)
-                            extraidos_pagina += 1
+            contexto_inicio_pagina = contexto_empresa
+            linha_anterior = ""
+            for linha in texto_pag.splitlines():
+                novo_ctx = _detectar_empresa_na_linha(linha, linha_anterior)
+                if linha.strip():
+                    linha_anterior = linha
+                if novo_ctx:
+                    contexto_empresa = novo_ctx
+                    continue
+                partes = re.split(r"\s{2,}|\|", linha.strip())
+                if _registrar(_interpretar_linha_nasajon(partes, linha, contexto_empresa)):
+                    extraidos_pagina += 1
 
             if extraidos_pagina == 0:
-                if not texto_pag.strip():
-                    avisos.append(f"Página {idx_pag}: sem texto extraível (pode ser imagem escaneada).")
-                    continue
-                for linha in texto_pag.splitlines():
-                    partes = re.split(r"\s{2,}|\|", linha.strip())
-                    item = _interpretar_linha_nasajon(partes, linha, contexto_empresa)
-                    if item:
-                        chave_tmp = (
-                            f"{item['cargo_setor'].upper()}|{item.get('matricula') or ''}|"
-                            f"{item['nome'].upper()}|{item.get('data_vencimento')}|{item.get('periodo_aquisitivo_inicio')}"
-                        )
-                        if chave_tmp not in chaves_vistas:
-                            chaves_vistas.add(chave_tmp)
-                            registros.append(item)
-                            extraidos_pagina += 1
+                contexto_empresa = contexto_inicio_pagina
+                tabelas = page.extract_tables(
+                    table_settings={"vertical_strategy": "text", "horizontal_strategy": "text", "snap_tolerance": 4}
+                ) or []
+                linha_anterior = ""
+                for tabela in tabelas:
+                    for row in tabela:
+                        if not row:
+                            continue
+                        celulas = [str(c or "").replace("\n", " ").strip() for c in row]
+                        texto_linha = " | ".join([c for c in celulas if c])
+                        novo_ctx = _detectar_empresa_na_linha(texto_linha, linha_anterior)
+                        if texto_linha:
+                            linha_anterior = texto_linha
+                        if novo_ctx:
+                            contexto_empresa = novo_ctx
+                            continue
+                        _registrar(_interpretar_linha_nasajon(celulas, texto_linha, contexto_empresa))
 
     if not registros:
         avisos.append("Nenhum registro válido de férias foi identificado no PDF. Verifique o layout do arquivo.")
+    elif linhas_sem_empresa:
+        avisos.append(
+            f"{linhas_sem_empresa} funcionário(s) foram lidos sem identificar a empresa (cabeçalho com CNPJ/Empresa não "
+            "reconhecido). Matrículas iguais em empresas diferentes podem se misturar — confira a prévia."
+        )
 
     return registros, avisos

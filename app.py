@@ -112,6 +112,9 @@ def separar_empresa_depto(cargo_setor: Optional[str]):
     if not cargo_setor:
         return "-", "-"
     partes = [p.strip() for p in cargo_setor.split("|")]
+    if not partes[0].upper().startswith("EMP"):
+        # registro antigo, gravado só com o código do departamento
+        return "Sem empresa", partes[0].replace("Depto", "").strip() or "-"
     empresa = partes[0] or "-"
     depto = next((p.replace("Depto", "").strip() for p in partes[1:] if p.startswith("Depto")), "-")
     return empresa, depto
@@ -267,6 +270,39 @@ def aplicar_filtros(df: pd.DataFrame) -> pd.DataFrame:
 df_view = aplicar_filtros(df_total)
 df_ativos = df_total[df_total["Ativo"]] if not df_total.empty else df_total
 
+
+# ---------------------------------------------------------------- pop-up de alertas
+@st.dialog("🔔 Férias que precisam de atenção", width="large")
+def popup_alertas(pend: pd.DataFrame) -> None:
+    vencidas = pend[pend["Dias"] < 0].sort_values("Dias")
+    hoje_amanha = pend[(pend["Dias"] >= 0) & (pend["Dias"] <= 1)]
+    tres_dias = pend[(pend["Dias"] >= 2) & (pend["Dias"] <= 3)]
+    ate_30 = pend[(pend["Dias"] >= 4) & (pend["Dias"] <= 30)]
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Vencidas", len(vencidas))
+    c2.metric("Hoje / amanhã", len(hoje_amanha))
+    c3.metric("Em 2–3 dias", len(tres_dias))
+    c4.metric("Em até 30 dias", len(ate_30))
+
+    colunas = ["Nome", "Empresa", "Vencimento", "Dias", "Status"]
+    blocos = [
+        ("🔴 Vencidas — conceder com urgência (risco de pagamento em dobro)", vencidas, "error"),
+        ("⏰ Vencem hoje ou amanhã", hoje_amanha, "error"),
+        ("🟠 Vencem em 2 a 3 dias", tres_dias, "warning"),
+        ("🟡 Vencem em até 30 dias", ate_30, "info"),
+    ]
+    for titulo, dados, tipo in blocos:
+        if dados.empty:
+            continue
+        getattr(st, tipo)(f"**{titulo}** ({len(dados)})")
+        st.dataframe(dados[colunas], column_config=COLUNAS_TABELA, hide_index=True, width="stretch",
+                     height=min(35 * (len(dados) + 1) + 3, 250))
+
+    st.caption("Marque as férias como *Programada* ou *Concedida* na aba 👤 Funcionário para tirar a pessoa desta lista.")
+    if st.button("Entendi", type="primary", width="stretch"):
+        st.rerun()
+
 # ---------------------------------------------------------------- cabeçalho
 st.markdown("## Controle e Alerta de Vencimento de Férias")
 st.markdown(
@@ -274,17 +310,33 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-if not df_ativos.empty:
-    pend = df_ativos[~df_ativos["Status"].isin(["Concedida", "Concluída"])]
-    vencidas = int((pend["Dias"] < 0).sum())
-    criticas = int(((pend["Dias"] >= 0) & (pend["Dias"] <= 30)).sum())
-    if vencidas or criticas:
-        partes = []
-        if vencidas:
-            partes.append(f"**{vencidas}** com férias **vencidas**")
-        if criticas:
-            partes.append(f"**{criticas}** vencendo nos próximos **30 dias**")
-        st.error("Atenção: " + " e ".join(partes) + ".", icon="⚠️")
+pend_alerta = (
+    df_ativos[~df_ativos["Status"].isin(["Concedida", "Concluída"]) & df_ativos["Dias"].notna() & (df_ativos["Dias"] <= 30)]
+    if not df_ativos.empty else df_ativos
+)
+if not pend_alerta.empty:
+    vencidas = int((pend_alerta["Dias"] < 0).sum())
+    criticas = len(pend_alerta) - vencidas
+    partes = []
+    if vencidas:
+        partes.append(f"**{vencidas}** com férias **vencidas**")
+    if criticas:
+        partes.append(f"**{criticas}** vencendo nos próximos **30 dias**")
+    b1, b2 = st.columns([5, 1], vertical_alignment="center")
+    b1.error("Atenção: " + " e ".join(partes) + ".", icon="⚠️")
+    abrir = b2.button("🔔 Ver lista", width="stretch")
+    # abre sozinho uma vez por sessão (ao entrar no sistema) e sempre que clicar no botão
+    if abrir or not st.session_state.get("popup_mostrado"):
+        st.session_state["popup_mostrado"] = True
+        popup_alertas(pend_alerta)
+
+if not df_ativos.empty and (df_ativos["Empresa"] == "Sem empresa").any():
+    n_sem = int((df_ativos["Empresa"] == "Sem empresa").sum())
+    st.warning(
+        f"{n_sem} funcionário(s) estão sem empresa identificada (importados pela versão antiga do leitor). "
+        "Reimporte o PDF na aba **📥 Importar PDF** marcando *“Marcar como inativo quem não aparece mais”* "
+        "— o sistema corrige as empresas e mantém status, observações e histórico."
+    )
 
 k1, k2, k3, k4, k5 = st.columns(5)
 total = len(df_ativos)

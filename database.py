@@ -293,6 +293,18 @@ def upsert_funcionarios_importacao(
         cur.execute("SELECT * FROM funcionarios WHERE chave_unica = ?", (chave,))
         existente = cur.fetchone()
         if not existente:
+            # registro antigo gravado sem empresa (parser anterior): mesma matrícula + mesmo nome
+            if matricula and str(cargo_setor or "").upper().startswith("EMP"):
+                cur.execute(
+                    "SELECT * FROM funcionarios WHERE matricula = ? AND (cargo_setor IS NULL OR UPPER(cargo_setor) NOT LIKE 'EMP%%')",
+                    (matricula,),
+                )
+                for cand in cur.fetchall():
+                    if normalizar_texto(cand["nome"]) == normalizar_texto(nome):
+                        existente = cand
+                        cur.execute("UPDATE funcionarios SET chave_unica = ? WHERE id = ?", (chave, cand["id"]))
+                        break
+        if not existente:
             legada = _chave_legada(nome, data_adm, matricula, cargo_setor)
             if legada != chave:
                 cur.execute("SELECT * FROM funcionarios WHERE chave_unica = ?", (legada,))
@@ -387,7 +399,8 @@ def upsert_funcionarios_importacao(
         for row in cur.fetchall():
             if row["chave_unica"] in chaves_processadas:
                 continue
-            if _extrair_prefixo_empresa(row["cargo_setor"]) not in empresas_no_arquivo:
+            sem_empresa = not str(row["cargo_setor"] or "").upper().startswith("EMP")
+            if not sem_empresa and _extrair_prefixo_empresa(row["cargo_setor"]) not in empresas_no_arquivo:
                 continue
             registrar_alteracao(cur, row["id"], "ativo", "1", "0", f"Ausente no PDF: {arquivo_nome}")
             cur.execute("UPDATE funcionarios SET ativo = 0, atualizado_em = ? WHERE id = ?", (agora, row["id"]))
