@@ -62,6 +62,18 @@ st.markdown(
     """
     <style>
       .block-container {padding-top: 1.6rem; padding-bottom: 2rem;}
+      /* esconde a barra do topo (Share, estrela, editar, GitHub, ⋮, Deploy) — fica só o app */
+      /* (mantém só o botão de reabrir a barra lateral, que mora nessa mesma barra) */
+      [data-testid="stToolbar"] button, [data-testid="stToolbar"] a,
+      [data-testid="stToolbarActions"], [data-testid="stAppDeployButton"],
+      [data-testid="stMainMenu"], [data-testid="stDecoration"], [data-testid="stStatusWidget"] {
+          display: none !important;
+      }
+      [data-testid="stToolbar"] [data-testid="stExpandSidebarButton"],
+      [data-testid="stToolbar"] [data-testid="stExpandSidebarButton"] button {
+          display: inline-flex !important;
+      }
+      header[data-testid="stHeader"] {background: transparent !important;}
       div[data-testid="stMetric"] {
           background: rgba(128,128,128,.06); border: 1px solid rgba(128,128,128,.25); border-radius: 12px;
           padding: 14px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.06);

@@ -15,5 +15,9 @@ backgroundColor = "#0F141C"
 secondaryBackgroundColor = "#1A2230"
 textColor = "#E6EAF0"
 
+[client]
+# "minimal": sem menu de desenvolvedor para quem usa o app
+toolbarMode = "minimal"
+
 [server]
 maxUploadSize = 50
