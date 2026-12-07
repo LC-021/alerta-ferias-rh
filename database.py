@@ -55,12 +55,61 @@ class _PgCursor:
         return self._cur.fetchall()
 
 
+class ErroConexaoBanco(Exception):
+    """Falha ao conectar no Postgres/Supabase, com mensagem amigável (sem expor a senha)."""
+
+
+def _partes_da_url(url: str) -> Dict[str, Any]:
+    """
+    Separa o DATABASE_URL em usuário/senha/host/porta/banco SEM depender de a senha estar
+    'codificada': aceita senha com @ # / ? % : e também colchetes esquecidos em volta dela.
+    A senha vai de depois do 1º ':' do usuário até o ÚLTIMO '@' antes do host.
+    """
+    u = url.strip().strip('"').strip("'").strip()
+    m = re.match(r"^postgres(?:ql)?://(?P<user>[^:@/]+)(?::(?P<senha>.*))?@(?P<host>[^@:/?#]+)"
+                 r"(?::(?P<porta>\d+))?(?:/(?P<banco>[^?#]*))?(?:\?.*)?$", u, re.DOTALL)
+    if not m:
+        raise ErroConexaoBanco(
+            "O DATABASE_URL nos Secrets não está no formato esperado "
+            "(postgresql://usuario:senha@host:6543/postgres)."
+        )
+    senha = m.group("senha") or ""
+    if senha.startswith("[") and senha.endswith("]"):
+        senha = senha[1:-1]
+    if senha.upper() in ("YOUR-PASSWORD", "YOUR-DATABASE-PASSWORD", "TROQUE_PELA_SENHA", "SUASENHA", ""):
+        raise ErroConexaoBanco("A senha do banco ainda não foi colocada no DATABASE_URL (está o texto de exemplo).")
+    from urllib.parse import unquote
+    if re.search(r"%[0-9A-Fa-f]{2}", senha):
+        senha = unquote(senha)  # quem já codificou a senha também funciona
+    return {
+        "user": m.group("user"),
+        "password": senha,
+        "host": m.group("host"),
+        "port": int(m.group("porta") or 5432),
+        "dbname": (m.group("banco") or "postgres") or "postgres",
+    }
+
+
 class _PgConnection:
     def __init__(self, url: str):
         import psycopg
         from psycopg.rows import dict_row
-        # prepare_threshold=None: compatível com o pooler do Supabase (porta 6543)
-        self._conn = psycopg.connect(url, row_factory=dict_row, prepare_threshold=None, connect_timeout=15)
+        partes = _partes_da_url(url)
+        try:
+            # prepare_threshold=None: compatível com o pooler do Supabase (porta 6543)
+            self._conn = psycopg.connect(**partes, row_factory=dict_row, prepare_threshold=None,
+                                         connect_timeout=15,
+                                         sslmode="disable" if partes["host"] in ("localhost", "127.0.0.1") else "require")
+        except psycopg.OperationalError as e:
+            msg = str(e).lower()
+            if "password authentication failed" in msg or "authentication" in msg:
+                raise ErroConexaoBanco("O Supabase recusou a senha do DATABASE_URL. Confira se é a senha do banco "
+                                       "(Database Password) ou redefina em Supabase → Connect → Redefinir senha.") from None
+            if "tenant or user not found" in msg:
+                raise ErroConexaoBanco("O usuário/host do DATABASE_URL não confere com o projeto. Copie de novo o "
+                                       "endereço em Supabase → Connect → Direto → Agrupador de transações.") from None
+            raise ErroConexaoBanco(f"Não consegui conectar no Supabase ({type(e).__name__}). "
+                                   "Confira o DATABASE_URL e se o projeto está ativo (Healthy).") from None
 
     def cursor(self):
         return _PgCursor(self._conn.cursor())

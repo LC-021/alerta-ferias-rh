@@ -14,6 +14,7 @@ load_dotenv()
 
 from database import (  # noqa: E402
     DB_PATH,
+    ErroConexaoBanco,
     atualizar_funcionario_manual,
     criar_backup,
     historico_funcionario,
@@ -121,9 +122,18 @@ exigir_login()
 
 
 # ---------------------------------------------------------------- dados
-@st.cache_resource(show_spinner=False)
 def _preparar_banco() -> bool:
-    init_db()
+    """Cria as tabelas (se faltarem). Se o banco não conectar, mostra o motivo e para a página."""
+    if st.session_state.get("banco_ok"):
+        return True
+    try:
+        init_db()
+    except ErroConexaoBanco as e:
+        st.error(f"**Banco de dados não conectou.** {e}", icon="🔌")
+        st.caption("Ajuste em share.streamlit.io → ⋮ do app → Settings → Secrets → DATABASE_URL. "
+                   "Depois de salvar, recarregue esta página.")
+        st.stop()
+    st.session_state["banco_ok"] = True
     return True
 
 
