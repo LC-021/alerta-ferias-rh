@@ -278,57 +278,28 @@ with st.sidebar:
     st.markdown("### 📅 Controle de Férias")
     st.caption(f"Hoje: {hoje_br().strftime('%d/%m/%Y')}")
     botao_tema()
-    mostrar_inativos = st.toggle("Mostrar inativos/desligados", value=False)
-
-df_total = montar_dataframe(carregar_funcionarios(mostrar_inativos))
-
-with st.sidebar:
-    st.divider()
-    st.markdown("**Filtros**")
-    busca = st.text_input("Buscar nome ou matrícula", placeholder="Ex.: Carlos, 0016...")
-    empresas = sorted(df_total["Empresa"].unique().tolist()) if not df_total.empty else []
-    filtro_emp = st.multiselect("Empresa", empresas, placeholder="Todas")
-    filtro_cor = st.multiselect(
-        "Farol", ["Vermelho", "Amarelo", "Verde"], placeholder="Todos",
-        format_func=lambda c: f"{EMOJI_FAROL[c]} {c}",
-    )
-    filtro_status = st.multiselect("Status das férias", STATUS_OPCOES, placeholder="Todos")
-    so_conferir = st.checkbox("Só pendentes de conferência")
-    janela = st.select_slider(
-        "Vencendo em até", options=["Qualquer", "30 dias", "60 dias", "90 dias", "180 dias", "1 ano"], value="Qualquer"
-    )
-    st.divider()
-    if st.button("🔄 Atualizar dados", width="stretch"):
+    mostrar_inativos = st.toggle("Mostrar desligados", value=False,
+                                 help="Mostra também quem saiu da empresa (não recebe alertas).")
+    if st.button("🔄 Recarregar dados", width="stretch"):
         limpar_cache()
         st.rerun()
     if st.session_state.get("autenticado") and st.button("Sair", width="stretch"):
         st.session_state.clear()
         st.rerun()
+    st.divider()
+    st.caption("**Como usar**\n\n"
+               "1. Todo mês, em **📥 Atualizar dados**, envie o relatório do Nasajon (PDF) ou a planilha.\n"
+               "2. Em **🏠 Início**, veja quem está vencendo.\n"
+               "3. Clique no funcionário e marque as férias como **Programada** ou **Concedida**.")
 
-
-def aplicar_filtros(df: pd.DataFrame) -> pd.DataFrame:
-    if df.empty:
-        return df
-    v = df
-    if busca.strip():
-        b = busca.strip()
-        v = v[v["Nome"].str.contains(b, case=False, na=False) | v["Matrícula"].str.contains(b, case=False, na=False)]
-    if filtro_emp:
-        v = v[v["Empresa"].isin(filtro_emp)]
-    if filtro_cor:
-        v = v[v["Cor"].isin(filtro_cor)]
-    if filtro_status:
-        v = v[v["Status"].isin(filtro_status)]
-    if so_conferir:
-        v = v[v["Conferir"]]
-    if janela != "Qualquer":
-        limite = {"30 dias": 30, "60 dias": 60, "90 dias": 90, "180 dias": 180, "1 ano": 365}[janela]
-        v = v[v["Dias"].notna() & (v["Dias"] <= limite)]
-    return v
-
-
-df_view = aplicar_filtros(df_total)
+df_total = montar_dataframe(carregar_funcionarios(mostrar_inativos))
 df_ativos = df_total[df_total["Ativo"]] if not df_total.empty else df_total
+
+
+def salvar_status(func_id: int, status: str) -> None:
+    atualizar_funcionario_manual(func_id, {"status_ferias": status})
+    limpar_cache()
+    st.toast(f"Status salvo: {status}", icon="✅")
 
 
 # ---------------------------------------------------------------- pop-up de alertas
@@ -359,16 +330,13 @@ def popup_alertas(pend: pd.DataFrame) -> None:
         st.dataframe(dados[colunas], column_config=COLUNAS_TABELA, hide_index=True, width="stretch",
                      height=min(35 * (len(dados) + 1) + 3, 250))
 
-    st.caption("Marque as férias como *Programada* ou *Concedida* na aba 👤 Funcionário para tirar a pessoa desta lista.")
+    st.caption("Para tirar alguém desta lista: em 🏠 Início, clique no nome e use o botão *✅ Férias concedidas*.")
     if st.button("Entendi", type="primary", width="stretch"):
         st.rerun()
 
+
 # ---------------------------------------------------------------- cabeçalho
-st.markdown("## Controle e Alerta de Vencimento de Férias")
-st.markdown(
-    "<span class='subtle'>Relatórios do Nasajon Persona · faróis por prazo · alertas por e-mail e Google Agenda</span>",
-    unsafe_allow_html=True,
-)
+st.markdown("## Controle de Férias")
 
 pend_alerta = (
     df_ativos[~df_ativos["Status"].isin(["Concedida", "Concluída"]) & df_ativos["Dias"].notna() & (df_ativos["Dias"] <= 30)]
@@ -391,134 +359,161 @@ if not pend_alerta.empty:
         popup_alertas(pend_alerta)
 
 if not df_ativos.empty and (df_ativos["Empresa"] == "Sem empresa").any():
-    n_sem = int((df_ativos["Empresa"] == "Sem empresa").sum())
-    st.warning(
-        f"{n_sem} funcionário(s) estão sem empresa identificada (importados pela versão antiga do leitor). "
-        "Reimporte o PDF ou o Excel na aba **📥 Importar PDF** marcando a opção de inativar quem não aparece mais "
-        "— o sistema corrige as empresas e mantém status, observações e histórico."
-    )
+    st.warning("Alguns funcionários estão sem empresa (vieram da versão antiga). "
+               "Envie o relatório de novo em **📥 Atualizar dados** que o sistema corrige sozinho.")
 
-k1, k2, k3, k4, k5 = st.columns(5)
 total = len(df_ativos)
 n_verm = int((df_ativos["Cor"] == "Vermelho").sum()) if total else 0
 n_amar = int((df_ativos["Cor"] == "Amarelo").sum()) if total else 0
 n_verd = int((df_ativos["Cor"] == "Verde").sum()) if total else 0
-n_conf = int(df_ativos["Conferir"].sum()) if total else 0
-k1.metric("Funcionários ativos", total)
-with k2.container(key="kpi-red"):
-    st.metric("🔴 Vencidas / ≤30 dias", n_verm)
-with k3.container(key="kpi-yel"):
-    st.metric("🟡 31 a 90 dias", n_amar)
-with k4.container(key="kpi-grn"):
+k1, k2, k3, k4 = st.columns(4)
+with k1.container(key="kpi-red"):
+    st.metric("🔴 Urgente (até 30 dias)", n_verm, help="Vencidas ou vencendo nos próximos 30 dias")
+with k2.container(key="kpi-yel"):
+    st.metric("🟡 Atenção (31 a 90 dias)", n_amar)
+with k3.container(key="kpi-grn"):
     st.metric("🟢 No prazo", n_verd)
-k5.metric("⚠️ Para conferir", n_conf)
+k4.metric("👥 Funcionários", total)
 
-aba_painel, aba_importar, aba_func, aba_proj, aba_hist, aba_cfg = st.tabs([
-    "📊 Painel", "📥 Importar PDF", "👤 Funcionário", "📆 Projeção", "📜 Histórico", "⚙️ Configurações",
-])
+aba_inicio, aba_atualizar, aba_func, aba_mais = st.tabs(
+    ["🏠 Início", "📥 Atualizar dados", "👤 Funcionário", "⚙️ Mais"]
+)
 
-# ---------------------------------------------------------------- painel
-def mostrar_detalhe(linha: pd.Series) -> None:
+
+# ---------------------------------------------------------------- início
+def cartao_funcionario(linha: pd.Series, chave: str) -> None:
+    """Detalhe + ações de um clique, logo abaixo da tabela."""
+    fid = int(linha["ID"])
+    st.session_state["func_selecionado"] = fid
     with st.container(border=True):
-        a, b, c = st.columns([2, 1, 1])
-        a.markdown(f"#### {linha['Nome']}")
-        a.caption(f"{linha['Empresa']} · Depto {linha['Depto']} · Matrícula {linha['Matrícula']}")
-        b.metric("Data limite", linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-")
-        c.metric("Dias restantes", "-" if pd.isna(linha["Dias"]) else int(linha["Dias"]))
-        if linha["Motivo conferência"]:
-            st.warning(f"Conferir: {linha['Motivo conferência']}")
-        st.caption("Para editar, abra a aba **👤 Funcionário** — ele já vai estar selecionado.")
-        st.session_state["func_selecionado"] = int(linha["ID"])
+        venc_txt = linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-"
+        st.markdown(f"#### {linha['Nome']}")
+        st.markdown(f"**{linha['Farol']}** &nbsp;·&nbsp; Data limite: **{venc_txt}** &nbsp;·&nbsp; "
+                    f"Férias: **{linha['Status']}**")
+        st.caption(f"{linha['Empresa']} · Depto {linha['Depto']} · Matrícula {linha['Matrícula']}")
+        x1, x2, x3 = st.columns(3)
+        if x1.button("📅 Férias programadas", key=f"prog_{chave}", width="stretch",
+                     disabled=linha["Status"] == "Programada"):
+            salvar_status(fid, "Programada")
+            st.rerun()
+        if x2.button("✅ Férias concedidas", key=f"conc_{chave}", type="primary", width="stretch",
+                     disabled=linha["Status"] in ("Concedida", "Concluída")):
+            salvar_status(fid, "Concedida")
+            st.rerun()
+        if x3.button("↩️ Ainda não programadas", key=f"nao_{chave}", width="stretch",
+                     disabled=linha["Status"] == "Não Programada"):
+            salvar_status(fid, "Não Programada")
+            st.rerun()
+        st.caption("Para corrigir datas ou escrever observações, use a aba **👤 Funcionário** "
+                   "(ele já vai estar selecionado lá).")
 
 
-with aba_painel:
+with aba_inicio:
     if df_total.empty:
-        st.info("Nenhum funcionário cadastrado ainda. Vá na aba **📥 Importar PDF** e envie o relatório do Nasajon.")
+        st.info("Ainda não tem ninguém cadastrado. Vá em **📥 Atualizar dados** e envie o relatório do Nasajon.")
     else:
-        c1, c2, c3 = st.columns([3, 1.2, 1], vertical_alignment="center")
-        c1.markdown(f"<span class='subtle'>{len(df_view)} de {len(df_total)} funcionário(s) · "
-                    f"{df_view['Empresa'].nunique() if not df_view.empty else 0} empresa(s) · "
-                    "clique numa linha para ver os detalhes</span>", unsafe_allow_html=True)
-        agrupar = c2.toggle("Separar por empresa", value=True)
+        f1, f2, f3 = st.columns([1.6, 1.6, 2.2], vertical_alignment="bottom")
+        busca = f1.text_input("🔎 Buscar", placeholder="Nome ou matrícula")
+        empresas = ordenar_empresas(df_total)
+        filtro_emp = f2.selectbox("🏢 Empresa", ["Todas"] + empresas)
+        mostrar = f3.segmented_control(
+            "Mostrar", ["Todos", "🔴 Urgentes", "🟡 Atenção", "🟢 No prazo"], default="Todos",
+        ) or "Todos"
+
+        with st.expander("Mais filtros"):
+            g1, g2, g3 = st.columns(3)
+            filtro_status = g1.multiselect("Status das férias", STATUS_OPCOES, placeholder="Todos")
+            janela = g2.selectbox("Vencendo em até", ["Qualquer prazo", "30 dias", "60 dias", "90 dias", "180 dias", "1 ano"])
+            so_conferir = g3.checkbox("Só quem precisa conferir", help="Linhas que o leitor não conseguiu ler 100%.")
+
+        v = df_total
+        if busca.strip():
+            b = busca.strip()
+            v = v[v["Nome"].str.contains(b, case=False, na=False) | v["Matrícula"].str.contains(b, case=False, na=False)]
+        if filtro_emp != "Todas":
+            v = v[v["Empresa"] == filtro_emp]
+        cor_sel = {"🔴 Urgentes": "Vermelho", "🟡 Atenção": "Amarelo", "🟢 No prazo": "Verde"}.get(mostrar)
+        if cor_sel:
+            v = v[v["Cor"] == cor_sel]
+        if filtro_status:
+            v = v[v["Status"].isin(filtro_status)]
+        if so_conferir:
+            v = v[v["Conferir"]]
+        if janela != "Qualquer prazo":
+            limite = {"30 dias": 30, "60 dias": 60, "90 dias": 90, "180 dias": 180, "1 ano": 365}[janela]
+            v = v[v["Dias"].notna() & (v["Dias"] <= limite)]
+        df_view = v
+
+        c1, c2, c3 = st.columns([3, 1.3, 1], vertical_alignment="center")
+        c1.caption(f"{len(df_view)} funcionário(s) · clique em um nome para ver as opções")
+        agrupar = c2.toggle("Separar por empresa", value=filtro_emp == "Todas")
         c3.download_button(
-            "📥 Exportar Excel",
-            data=gerar_excel(df_view, por_empresa=agrupar),
+            "📥 Baixar Excel", data=gerar_excel(df_view, por_empresa=agrupar),
             file_name=f"controle_ferias_{hoje_br().strftime('%Y%m%d')}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            width="stretch",
-            disabled=df_view.empty,
-            help="Uma aba com todos e, com 'Separar por empresa' ligado, uma aba para cada empresa.",
+            width="stretch", disabled=df_view.empty,
         )
-        colunas = ["Farol", "Matrícula", "Nome", "Empresa", "Depto", "Admissão",
-                   "Aquisitivo fim", "Vencimento", "Dias", "Status", "Conferir", "Observações", "Cor"]
-        cfg = {**COLUNAS_TABELA, "Cor": None, "Vencimento": st.column_config.DateColumn("Data limite", format="DD/MM/YYYY")}
-        selecionada = None
+
+        colunas = ["Farol", "Nome", "Matrícula", "Depto", "Vencimento", "Status", "Admissão", "Observações", "Empresa", "Cor"]
+        cfg = {**COLUNAS_TABELA, "Cor": None, "Farol": st.column_config.TextColumn("Situação", width="medium"),
+               "Vencimento": st.column_config.DateColumn("Data limite", format="DD/MM/YYYY")}
 
         if df_view.empty:
-            st.info("Nenhum funcionário com esses filtros.")
+            st.info("Ninguém encontrado com esses filtros.")
         elif not agrupar:
             ev = st.dataframe(
                 colorir_linhas(df_view[colunas]), column_config=cfg, hide_index=True, width="stretch",
                 height=min(35 * (len(df_view) + 1) + 3, 620),
-                on_select="rerun", selection_mode="single-row", key="tabela_painel",
+                on_select="rerun", selection_mode="single-row", key="tabela_inicio",
             )
             if ev.selection.rows:
-                selecionada = df_view.iloc[ev.selection.rows[0]]
+                cartao_funcionario(df_view.iloc[ev.selection.rows[0]], "unica")
         else:
             cfg_emp = {**cfg, "Empresa": None}
+            varias = df_view["Empresa"].nunique() > 1
             for emp in ordenar_empresas(df_view):
                 g = df_view[df_view["Empresa"] == emp].reset_index(drop=True)
-                v = int((g["Cor"] == "Vermelho").sum())
+                vm = int((g["Cor"] == "Vermelho").sum())
                 am = int((g["Cor"] == "Amarelo").sum())
                 vd = int((g["Cor"] == "Verde").sum())
-                selos = " · ".join(x for x in [f"🔴 {v}" if v else "", f"🟡 {am}" if am else "", f"🟢 {vd}" if vd else ""] if x)
-                titulo = f"**{emp}** — {len(g)} funcionário(s)  ·  {selos}"
-                with st.expander(titulo, expanded=v > 0 or len(df_view["Empresa"].unique()) == 1):
+                selos = " · ".join(x for x in [f"🔴 {vm}" if vm else "", f"🟡 {am}" if am else "", f"🟢 {vd}" if vd else ""] if x)
+                with st.expander(f"**{emp}** — {len(g)} pessoa(s)  ·  {selos}", expanded=(vm > 0) or not varias):
                     ev = st.dataframe(
                         colorir_linhas(g[colunas]), column_config=cfg_emp, hide_index=True, width="stretch",
                         height=min(35 * (len(g) + 1) + 3, 520),
                         on_select="rerun", selection_mode="single-row", key=f"tabela_emp_{emp}",
                     )
                     if ev.selection.rows:
-                        selecionada = g.iloc[ev.selection.rows[0]]
-                        mostrar_detalhe(selecionada)
-                        selecionada = None  # já mostrado dentro do bloco da empresa
+                        cartao_funcionario(g.iloc[ev.selection.rows[0]], emp)
 
-        if selecionada is not None:
-            mostrar_detalhe(selecionada)
-
-# ---------------------------------------------------------------- importar
-with aba_importar:
-    st.markdown("#### Importar relatório do Nasajon (PDF) ou planilha Excel")
-    st.caption("Envie o PDF do Nasajon ou uma planilha (.xlsx, .xls, .csv) → confira a prévia → confirme. "
-               "Na planilha, precisa ter pelo menos as colunas **Nome** e **Data limite** (ou Vencimento); "
-               "Matrícula, Empresa, Depto, Admissão, Status e Observações são usadas se existirem. "
-               "Antes de gravar, um backup é feito automaticamente.")
+# ---------------------------------------------------------------- atualizar dados
+with aba_atualizar:
+    st.markdown("#### Atualizar com o relatório do mês")
+    st.caption("Envie o **PDF do Nasajon** (Controle de Férias) ou uma **planilha Excel/CSV**. "
+               "O sistema lê sozinho, você confere os números e clica em **Salvar**. "
+               "Nada se perde: status, observações e histórico continuam, e um backup é feito antes.")
     if st.session_state.get("import_msg"):
         st.success(st.session_state.pop("import_msg"))
         for _m in st.session_state.pop("import_avisos", []):
             st.warning(_m)
+
     arquivo = st.file_uploader("Arquivo", type=["pdf", "xlsx", "xlsm", "xls", "csv"], label_visibility="collapsed")
-
     if arquivo is not None:
-        if st.session_state.get("pdf_nome") != arquivo.name:
-            st.session_state.pop("pdf_registros", None)
-        eh_pdf = arquivo.name.lower().endswith(".pdf")
-        if st.button("🔍 Ler PDF" if eh_pdf else "🔍 Ler planilha", type="primary"):
+        assinatura = f"{arquivo.name}|{arquivo.size}"
+        if st.session_state.get("arq_assinatura") != assinatura:
             with st.spinner("Lendo o arquivo..."):
-                if eh_pdf:
-                    registros, avisos = extrair_ferias_pdf(arquivo)
+                if arquivo.name.lower().endswith(".pdf"):
+                    regs, avisos = extrair_ferias_pdf(arquivo)
                 else:
-                    registros, avisos = extrair_ferias_planilha(arquivo, arquivo.name)
-            st.session_state["pdf_registros"] = registros
-            st.session_state["pdf_avisos"] = avisos
-            st.session_state["pdf_nome"] = arquivo.name
+                    regs, avisos = extrair_ferias_planilha(arquivo, arquivo.name)
+            st.session_state.update(arq_assinatura=assinatura, arq_registros=regs, arq_avisos=avisos,
+                                    arq_nome=arquivo.name)
 
-    registros = st.session_state.get("pdf_registros")
-    if registros is not None:
-        for av in st.session_state.get("pdf_avisos", []):
+        regs = st.session_state.get("arq_registros") or []
+        for av in st.session_state.get("arq_avisos", []):
             st.warning(av)
-        if registros:
+
+        if regs:
             prev = pd.DataFrame([{
                 "Conferir": bool(r.get("conferencia_manual")),
                 "Matrícula": r.get("matricula") or "-",
@@ -528,85 +523,87 @@ with aba_importar:
                 "Admissão": iso_para_date(r.get("data_admissao")),
                 "Vencimento": iso_para_date(r.get("data_vencimento")),
                 "Motivo": r.get("motivo_conferencia") or "",
-            } for r in registros])
+            } for r in regs])
             m1, m2, m3 = st.columns(3)
-            m1.metric("Registros lidos", len(prev))
+            m1.metric("Funcionários no arquivo", len(prev))
             m2.metric("Empresas", prev["Empresa"].nunique())
             m3.metric("Para conferir", int(prev["Conferir"].sum()))
-            st.dataframe(prev, column_config=COLUNAS_TABELA, hide_index=True, width="stretch",
-                         height=min(35 * (len(prev) + 1) + 3, 420))
-
+            with st.expander("Ver a lista antes de salvar"):
+                st.dataframe(prev, column_config={**COLUNAS_TABELA,
+                             "Vencimento": st.column_config.DateColumn("Data limite", format="DD/MM/YYYY")},
+                             hide_index=True, width="stretch", height=min(35 * (len(prev) + 1) + 3, 420))
             inativar = st.checkbox(
-                "Marcar como inativo quem não aparece mais neste arquivo (só nas empresas que vieram nele)",
-                help="Use quando o relatório for completo. Funcionários desligados saem dos alertas, mas o histórico fica guardado.",
+                "Quem não estiver neste arquivo foi desligado (tirar dos alertas)", value=True,
+                help="Vale só para as empresas que vieram no arquivo. Desmarque se o arquivo estiver incompleto.",
             )
-            sincronizar = st.checkbox("Sincronizar Google Agenda depois de gravar", value=google_configurado(),
-                                      disabled=not google_configurado())
-            if st.button("✅ Confirmar e gravar no banco", type="primary"):
-                with st.spinner("Gravando..."):
-                    res = upsert_funcionarios_importacao(registros, st.session_state["pdf_nome"], inativar_ausentes=inativar)
+            if st.button("💾 Salvar no sistema", type="primary", width="stretch"):
+                with st.spinner("Salvando..."):
+                    res = upsert_funcionarios_importacao(regs, st.session_state["arq_nome"], inativar_ausentes=inativar)
                 limpar_cache()
-                msg = (f"Importação concluída: {res['novos']} novo(s), {res['atualizados']} atualizado(s), "
-                       f"{res.get('inativados', 0)} inativado(s), {res['pendentes_conferencia']} para conferir.")
-                if res["backup_gerado"]:
-                    msg += f" Backup: {res['backup_gerado']}"
+                msg = (f"Pronto! {res['novos']} novo(s), {res['atualizados']} atualizado(s)"
+                       + (f", {res['inativados']} desligado(s)" if res.get("inativados") else "") + ".")
                 avisos_imp = []
-                if sincronizar and res["ids_afetados_agenda"]:
-                    with st.spinner("Sincronizando Google Agenda..."):
+                if google_configurado() and res["ids_afetados_agenda"]:
+                    with st.spinner("Atualizando Google Agenda..."):
                         r_cal = sincronizar_todos_pendentes(res["ids_afetados_agenda"])
-                    msg += f" · Google Agenda: {r_cal['sucessos']}/{r_cal['total']} evento(s)."
+                    msg += f" Google Agenda: {r_cal['sucessos']}/{r_cal['total']}."
                     avisos_imp = r_cal["erros"][:5]
                 st.session_state["import_msg"] = msg
                 st.session_state["import_avisos"] = avisos_imp
-                st.session_state.pop("pdf_registros", None)
+                for k in ("arq_registros", "arq_avisos", "arq_nome"):
+                    st.session_state.pop(k, None)
                 st.rerun()
 
     logs = listar_logs_importacao(10)
     if logs:
-        with st.expander("Últimas importações"):
+        with st.expander("Últimas atualizações"):
             st.dataframe(pd.DataFrame([{
                 "Quando": fmt_br(l["importado_em"], com_hora=True), "Arquivo": l["arquivo_nome"],
                 "Lidos": l["total_lidos"], "Novos": l["novos"], "Atualizados": l["atualizados"],
-                "Conferir": l["pendentes_conferencia"],
             } for l in logs]), hide_index=True, width="stretch")
 
 # ---------------------------------------------------------------- funcionário
 with aba_func:
     if df_total.empty:
-        st.info("Importe um PDF primeiro.")
+        st.info("Atualize os dados primeiro.")
     else:
-        ids = df_total["ID"].tolist()
+        ids = df_total.sort_values("Nome")["ID"].tolist()
         rotulos = {int(r.ID): f"{r.Nome} — {r.Empresa} (mat. {r.Matrícula})" for r in df_total.itertuples()}
         padrao = st.session_state.get("func_selecionado")
-        idx = ids.index(padrao) if padrao in ids else 0
-        func_id = st.selectbox("Funcionário", ids, index=idx, format_func=lambda i: rotulos[int(i)])
+        func_id = st.selectbox("Escolha o funcionário (dá pra digitar o nome)", ids,
+                               index=ids.index(padrao) if padrao in ids else 0,
+                               format_func=lambda i: rotulos[int(i)])
         func = next(f for f in carregar_funcionarios(mostrar_inativos) if f["id"] == func_id)
         linha = df_total[df_total["ID"] == func_id].iloc[0]
 
-        st.markdown(f"**{linha['Farol']}** · Status: **{linha['Status']}**"
-                    + ("" if linha["Ativo"] else " · <span class='pill pill-err'>INATIVO</span>"),
-                    unsafe_allow_html=True)
-        if not linha["Ativo"] and st.button("Reativar funcionário"):
-            reativar_funcionario(func_id)
-            limpar_cache()
-            st.rerun()
+        venc_txt = linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-"
+        st.markdown(f"**{linha['Farol']}** &nbsp;·&nbsp; Data limite: **{venc_txt}** &nbsp;·&nbsp; "
+                    f"{linha['Empresa'].replace('Emp ', 'Empresa ')} &nbsp;·&nbsp; Depto {linha['Depto']}")
+        if not linha["Ativo"]:
+            st.warning("Este funcionário está marcado como desligado.")
+            if st.button("Voltar a ativo"):
+                reativar_funcionario(func_id)
+                limpar_cache()
+                st.rerun()
 
         with st.form("form_func"):
-            c1, c2, c3 = st.columns(3)
             status_atual = func.get("status_ferias") if func.get("status_ferias") in STATUS_OPCOES else "Não Programada"
-            novo_status = c1.selectbox("Status das férias", STATUS_OPCOES, index=STATUS_OPCOES.index(status_atual))
-            nova_adm = c2.date_input("Admissão", value=iso_para_date(func.get("data_admissao")), format="DD/MM/YYYY")
-            novo_venc = c3.date_input("Data limite (vencimento)", value=iso_para_date(func.get("data_vencimento")),
-                                      format="DD/MM/YYYY")
-            d1, d2, d3 = st.columns(3)
-            novo_aq_ini = d1.date_input("Período aquisitivo — início",
-                                        value=iso_para_date(func.get("periodo_aquisitivo_inicio")), format="DD/MM/YYYY")
-            novo_aq_fim = d2.date_input("Período aquisitivo — fim",
-                                        value=iso_para_date(func.get("periodo_aquisitivo_fim")), format="DD/MM/YYYY")
-            conf_ok = d3.checkbox("Conferência OK", value=not bool(func.get("conferencia_manual")),
-                                  help=func.get("motivo_conferencia") or None)
-            obs = st.text_area("Observações", value=func.get("observacoes") or "", height=90)
-            salvar = st.form_submit_button("💾 Salvar alterações", type="primary")
+            novo_status = st.radio("Férias", STATUS_OPCOES, index=STATUS_OPCOES.index(status_atual), horizontal=True)
+            obs = st.text_area("Observações", value=func.get("observacoes") or "", height=80,
+                               placeholder="Ex.: férias marcadas de 05/01 a 03/02")
+            with st.expander("Corrigir datas (só se o relatório veio errado)"):
+                d1, d2 = st.columns(2)
+                novo_venc = d1.date_input("Data limite das férias", value=iso_para_date(func.get("data_vencimento")),
+                                          format="DD/MM/YYYY")
+                nova_adm = d2.date_input("Admissão", value=iso_para_date(func.get("data_admissao")), format="DD/MM/YYYY")
+                d3, d4 = st.columns(2)
+                novo_aq_ini = d3.date_input("Período aquisitivo — início",
+                                            value=iso_para_date(func.get("periodo_aquisitivo_inicio")), format="DD/MM/YYYY")
+                novo_aq_fim = d4.date_input("Período aquisitivo — fim",
+                                            value=iso_para_date(func.get("periodo_aquisitivo_fim")), format="DD/MM/YYYY")
+                conf_ok = st.checkbox("Dados conferidos", value=not bool(func.get("conferencia_manual")),
+                                      help=func.get("motivo_conferencia") or None)
+            salvar = st.form_submit_button("💾 Salvar", type="primary", width="stretch")
 
         if salvar:
             def _iso(d: Optional[date]) -> Optional[str]:
@@ -623,129 +620,128 @@ with aba_func:
             })
             limpar_cache()
             if google_configurado() and _iso(novo_venc) != func.get("data_vencimento"):
-                atualizado = {**func, "data_vencimento": _iso(novo_venc), "status_ferias": novo_status}
-                ok, msg = sincronizar_evento_funcionario(atualizado)
+                ok, msg = sincronizar_evento_funcionario({**func, "data_vencimento": _iso(novo_venc),
+                                                          "status_ferias": novo_status})
                 (st.toast if ok else st.warning)(f"Agenda: {msg}")
-            st.toast("Cadastro atualizado!", icon="✅")
+            st.toast("Salvo!", icon="✅")
             st.rerun()
 
         hist = historico_funcionario(func_id)
-        h1, h2 = st.columns(2)
-        with h1:
-            st.markdown("**Alterações**")
+        with st.expander(f"Histórico ({len(hist['alteracoes'])} alteração(ões), {len(hist['alertas'])} alerta(s))"):
             if hist["alteracoes"]:
+                st.markdown("**Alterações**")
                 st.dataframe(pd.DataFrame([{
                     "Quando": fmt_br(a["alterado_em"], True), "Campo": a["campo"],
                     "De": a["valor_anterior"], "Para": a["valor_novo"], "Origem": a["origem"],
                 } for a in hist["alteracoes"]]), hide_index=True, width="stretch")
-            else:
-                st.caption("Nenhuma alteração registrada.")
-        with h2:
-            st.markdown("**Alertas enviados**")
             if hist["alertas"]:
+                st.markdown("**Alertas enviados**")
                 st.dataframe(pd.DataFrame([{
                     "Quando": fmt_br(a["enviado_em"], True), "Alerta": a["detalhes"], "Canal": a["canal"],
                 } for a in hist["alertas"]]), hide_index=True, width="stretch")
+            if not hist["alteracoes"] and not hist["alertas"]:
+                st.caption("Nada registrado ainda.")
+
+# ---------------------------------------------------------------- mais
+with aba_mais:
+    sub_proj, sub_hist, sub_cfg = st.tabs(["📆 Projeção por mês", "📜 Histórico geral", "⚙️ Configurações"])
+
+    with sub_proj:
+        base = df_ativos[df_ativos["Vencimento"].notna() & ~df_ativos["Status"].isin(["Concedida", "Concluída"])] \
+            if not df_ativos.empty else df_ativos
+        if base.empty:
+            st.info("Sem vencimentos pendentes para projetar.")
+        else:
+            meses = st.slider("Meses à frente", 3, 24, 12)
+            hoje = hoje_br()
+            ini = pd.Timestamp(hoje.year, hoje.month, 1)
+            fim = ini + pd.DateOffset(months=meses)
+            proj = base.copy()
+            proj["Mês"] = pd.to_datetime(proj["Vencimento"]).dt.to_period("M").dt.to_timestamp()
+            vencidas_antes = proj[proj["Mês"] < ini]
+            proj = proj[(proj["Mês"] >= ini) & (proj["Mês"] < fim)]
+
+            if not vencidas_antes.empty:
+                st.error(f"{len(vencidas_antes)} funcionário(s) com vencimento em meses anteriores ainda sem férias concedidas.")
+
+            grade = pd.DataFrame({"Mês": pd.date_range(ini, periods=meses, freq="MS")})
+            cont = proj.groupby(["Mês", "Empresa"]).size().reset_index(name="Qtd")
+            grafico = grade.merge(cont, on="Mês", how="left")
+            grafico["Empresa"] = grafico["Empresa"].fillna(proj["Empresa"].iloc[0] if not proj.empty else "-")
+            grafico["Qtd"] = grafico["Qtd"].fillna(0).astype(int)
+            grafico["Mês (rótulo)"] = grafico["Mês"].dt.strftime("%Y-%m")  # AAAA-MM mantém a ordem certa
+            st.bar_chart(grafico, x="Mês (rótulo)", y="Qtd", color="Empresa" if proj["Empresa"].nunique() > 1 else None,
+                         height=320, x_label="Mês de vencimento", y_label="Funcionários")
+
+            for mes, grupo in proj.sort_values("Vencimento").groupby("Mês"):
+                with st.expander(f"{mes.strftime('%m/%Y')} — {len(grupo)} funcionário(s)"):
+                    st.dataframe(grupo[["Farol", "Nome", "Empresa", "Vencimento", "Dias", "Status"]],
+                                 column_config=COLUNAS_TABELA, hide_index=True, width="stretch")
+
+
+    with sub_hist:
+        t1, t2 = st.tabs(["Alertas enviados", "Alterações cadastrais"])
+        with t1:
+            al = listar_historico_alertas()
+            if al:
+                st.dataframe(pd.DataFrame([{
+                    "Quando": fmt_br(a["enviado_em"], True), "Funcionário": a["nome"], "Alerta": a["detalhes"],
+                    "Vencimento": fmt_br(a["data_vencimento_ref"]), "Canal": a["canal"], "Para": a["destinatario"],
+                } for a in al]), hide_index=True, width="stretch")
             else:
-                st.caption("Nenhum alerta enviado.")
+                st.info("Nenhum alerta enviado até agora.")
+        with t2:
+            alt = listar_historico_alteracoes()
+            if alt:
+                st.dataframe(pd.DataFrame([{
+                    "Quando": fmt_br(a["alterado_em"], True), "Funcionário": a["nome"], "Campo": a["campo"],
+                    "De": a["valor_anterior"], "Para": a["valor_novo"], "Origem": a["origem"],
+                } for a in alt]), hide_index=True, width="stretch")
+            else:
+                st.info("Nenhuma alteração registrada.")
 
-# ---------------------------------------------------------------- projeção
-with aba_proj:
-    base = df_ativos[df_ativos["Vencimento"].notna() & ~df_ativos["Status"].isin(["Concedida", "Concluída"])] \
-        if not df_ativos.empty else df_ativos
-    if base.empty:
-        st.info("Sem vencimentos pendentes para projetar.")
-    else:
-        meses = st.slider("Meses à frente", 3, 24, 12)
-        hoje = hoje_br()
-        ini = pd.Timestamp(hoje.year, hoje.month, 1)
-        fim = ini + pd.DateOffset(months=meses)
-        proj = base.copy()
-        proj["Mês"] = pd.to_datetime(proj["Vencimento"]).dt.to_period("M").dt.to_timestamp()
-        vencidas_antes = proj[proj["Mês"] < ini]
-        proj = proj[(proj["Mês"] >= ini) & (proj["Mês"] < fim)]
 
-        if not vencidas_antes.empty:
-            st.error(f"{len(vencidas_antes)} funcionário(s) com vencimento em meses anteriores ainda sem férias concedidas.")
+    with sub_cfg:
+        st.markdown("#### Status das integrações")
+        pg = usando_postgres()
+        st.markdown(
+            f"**Banco de dados:** {selo(pg, 'Supabase/Postgres (permanente)', 'SQLite local — os dados somem no redeploy do Streamlit Cloud', aviso=True)}<br>"
+            f"**E-mail (SMTP):** {selo(smtp_configurado(), 'configurado', 'falta configurar nos Secrets')}<br>"
+            f"**Google Agenda:** {selo(google_configurado(), 'credenciais encontradas', 'falta GOOGLE_SERVICE_ACCOUNT_JSON')}<br>"
+            f"**Login:** {selo(bool(get_config('APP_PASSWORD', '')), 'protegido por senha', 'sem senha — qualquer um com o link vê os dados', aviso=True)}",
+            unsafe_allow_html=True,
+        )
+        if str(get_config("GOOGLE_CALENDAR_ID", "primary") or "primary") == "primary" and google_configurado():
+            st.warning("GOOGLE_CALENDAR_ID está como `primary`: com conta de serviço, isso grava numa agenda que ninguém vê. "
+                       "Use o ID da agenda do RH e compartilhe ela com o e-mail da conta de serviço.")
 
-        grade = pd.DataFrame({"Mês": pd.date_range(ini, periods=meses, freq="MS")})
-        cont = proj.groupby(["Mês", "Empresa"]).size().reset_index(name="Qtd")
-        grafico = grade.merge(cont, on="Mês", how="left")
-        grafico["Empresa"] = grafico["Empresa"].fillna(proj["Empresa"].iloc[0] if not proj.empty else "-")
-        grafico["Qtd"] = grafico["Qtd"].fillna(0).astype(int)
-        grafico["Mês (rótulo)"] = grafico["Mês"].dt.strftime("%Y-%m")  # AAAA-MM mantém a ordem certa
-        st.bar_chart(grafico, x="Mês (rótulo)", y="Qtd", color="Empresa" if proj["Empresa"].nunique() > 1 else None,
-                     height=320, x_label="Mês de vencimento", y_label="Funcionários")
+        st.divider()
+        st.markdown("#### Testes e ações manuais")
+        a1, a2, a3 = st.columns(3)
+        if a1.button("✉️ Enviar e-mail de teste", width="stretch"):
+            ok, msg = enviar_email_teste()
+            (st.success if ok else st.error)(msg)
+        if a2.button("🗓️ Testar Google Agenda", width="stretch"):
+            ok, msg = testar_conexao_google()
+            (st.success if ok else st.error)(msg)
+        if a3.button("💾 Gerar backup agora", width="stretch"):
+            st.success(f"Backup: `{criar_backup('manual_painel')}`")
 
-        for mes, grupo in proj.sort_values("Vencimento").groupby("Mês"):
-            with st.expander(f"{mes.strftime('%m/%Y')} — {len(grupo)} funcionário(s)"):
-                st.dataframe(grupo[["Farol", "Nome", "Empresa", "Vencimento", "Dias", "Status"]],
-                             column_config=COLUNAS_TABELA, hide_index=True, width="stretch")
+        b1, b2, b3 = st.columns(3)
+        if b1.button("📧 Disparar alertas por e-mail agora", width="stretch"):
+            r = processar_notificacoes(executar_email=True, executar_popup=False)
+            (st.success if r["email_ok"] else st.error)(r["email_msg"])
+        if b2.button("🔁 Sincronizar todos com a Agenda", width="stretch"):
+            with st.spinner("Sincronizando..."):
+                r_cal = sincronizar_todos_pendentes()
+            st.info(f"Sincronizados: {r_cal['sucessos']}/{r_cal['total']}")
+            for e in r_cal["erros"][:5]:
+                st.warning(e)
+        if not pg and os.path.exists(DB_PATH):
+            with open(DB_PATH, "rb") as fh:
+                b3.download_button("⬇️ Baixar banco (.db)", fh.read(), file_name="controle_ferias.db",
+                                   width="stretch")
 
-# ---------------------------------------------------------------- histórico
-with aba_hist:
-    t1, t2 = st.tabs(["Alertas enviados", "Alterações cadastrais"])
-    with t1:
-        al = listar_historico_alertas()
-        if al:
-            st.dataframe(pd.DataFrame([{
-                "Quando": fmt_br(a["enviado_em"], True), "Funcionário": a["nome"], "Alerta": a["detalhes"],
-                "Vencimento": fmt_br(a["data_vencimento_ref"]), "Canal": a["canal"], "Para": a["destinatario"],
-            } for a in al]), hide_index=True, width="stretch")
-        else:
-            st.info("Nenhum alerta enviado até agora.")
-    with t2:
-        alt = listar_historico_alteracoes()
-        if alt:
-            st.dataframe(pd.DataFrame([{
-                "Quando": fmt_br(a["alterado_em"], True), "Funcionário": a["nome"], "Campo": a["campo"],
-                "De": a["valor_anterior"], "Para": a["valor_novo"], "Origem": a["origem"],
-            } for a in alt]), hide_index=True, width="stretch")
-        else:
-            st.info("Nenhuma alteração registrada.")
-
-# ---------------------------------------------------------------- configurações
-with aba_cfg:
-    st.markdown("#### Status das integrações")
-    pg = usando_postgres()
-    st.markdown(
-        f"**Banco de dados:** {selo(pg, 'Supabase/Postgres (permanente)', 'SQLite local — os dados somem no redeploy do Streamlit Cloud', aviso=True)}<br>"
-        f"**E-mail (SMTP):** {selo(smtp_configurado(), 'configurado', 'falta configurar nos Secrets')}<br>"
-        f"**Google Agenda:** {selo(google_configurado(), 'credenciais encontradas', 'falta GOOGLE_SERVICE_ACCOUNT_JSON')}<br>"
-        f"**Login:** {selo(bool(get_config('APP_PASSWORD', '')), 'protegido por senha', 'sem senha — qualquer um com o link vê os dados', aviso=True)}",
-        unsafe_allow_html=True,
-    )
-    if str(get_config("GOOGLE_CALENDAR_ID", "primary") or "primary") == "primary" and google_configurado():
-        st.warning("GOOGLE_CALENDAR_ID está como `primary`: com conta de serviço, isso grava numa agenda que ninguém vê. "
-                   "Use o ID da agenda do RH e compartilhe ela com o e-mail da conta de serviço.")
-
-    st.divider()
-    st.markdown("#### Testes e ações manuais")
-    a1, a2, a3 = st.columns(3)
-    if a1.button("✉️ Enviar e-mail de teste", width="stretch"):
-        ok, msg = enviar_email_teste()
-        (st.success if ok else st.error)(msg)
-    if a2.button("🗓️ Testar Google Agenda", width="stretch"):
-        ok, msg = testar_conexao_google()
-        (st.success if ok else st.error)(msg)
-    if a3.button("💾 Gerar backup agora", width="stretch"):
-        st.success(f"Backup: `{criar_backup('manual_painel')}`")
-
-    b1, b2, b3 = st.columns(3)
-    if b1.button("📧 Disparar alertas por e-mail agora", width="stretch"):
-        r = processar_notificacoes(executar_email=True, executar_popup=False)
-        (st.success if r["email_ok"] else st.error)(r["email_msg"])
-    if b2.button("🔁 Sincronizar todos com a Agenda", width="stretch"):
-        with st.spinner("Sincronizando..."):
-            r_cal = sincronizar_todos_pendentes()
-        st.info(f"Sincronizados: {r_cal['sucessos']}/{r_cal['total']}")
-        for e in r_cal["erros"][:5]:
-            st.warning(e)
-    if not pg and os.path.exists(DB_PATH):
-        with open(DB_PATH, "rb") as fh:
-            b3.download_button("⬇️ Baixar banco (.db)", fh.read(), file_name="controle_ferias.db",
-                               width="stretch")
-
-    st.caption("Regras de alerta: 1º aviso entre 90 e 4 dias antes · 2º aviso 3–2 dias antes · último aviso 1 dia antes/no dia. "
-               "Cada aviso é enviado uma única vez por funcionário e vencimento. O envio automático roda todo dia às 8h "
-               "pelo GitHub Actions.")
+        st.caption("Regras de alerta: 1º aviso entre 90 e 4 dias antes · 2º aviso 3–2 dias antes · último aviso 1 dia antes/no dia. "
+                   "Cada aviso é enviado uma única vez por funcionário e vencimento. O envio automático roda todo dia às 8h "
+                   "pelo GitHub Actions.")

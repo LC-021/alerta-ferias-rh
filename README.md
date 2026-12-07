@@ -2,14 +2,17 @@
 
 Sistema completo em Python para leitura multipágina de PDFs de férias, banco de dados estruturado com backup e auditoria, painel visual interativo, integração automática com Google Agenda e disparos de alertas (E-mail em nuvem + Pop-up local) em **3 meses**, **3 dias** e **1 dia** antes do vencimento.
 
-## Funcionalidades do painel
+## Como usar (dia a dia)
 
-- **Painel:** faróis por prazo, filtros na barra lateral (empresa, farol, status, janela de vencimento, busca), clique na linha para ver detalhes, exportação para Excel formatada.
-- **Importar PDF ou Excel:** lê o relatório do Nasajon (PDF) ou uma planilha (.xlsx/.xls/.csv — inclusive o Excel exportado pelo painel), mostra uma **prévia** antes de gravar, faz backup e (opcional) marca como inativo quem saiu da empresa.
-- **Funcionário:** edição com calendário (datas em DD/MM/AAAA) e histórico individual de alterações e alertas.
-- **Projeção:** gráfico de vencimentos por mês e por empresa.
-- **Configurações:** status das integrações e botões de teste (e-mail, Google Agenda, backup).
-- **Login:** defina `APP_PASSWORD` nos Secrets para exigir senha.
+1. **📥 Atualizar dados** — todo mês, envie o relatório do Nasajon (PDF) ou uma planilha (.xlsx/.xls/.csv).
+   O sistema lê sozinho; confira os números e clique em **Salvar no sistema**.
+2. **🏠 Início** — veja quem está vencendo (busca, empresa e botões *Urgentes / Atenção / No prazo*).
+   Clique no funcionário para marcar **Férias programadas** ou **Férias concedidas** com um clique.
+3. **👤 Funcionário** — observações, correção de datas e histórico individual.
+4. **⚙️ Mais** — projeção por mês, histórico geral e configurações (testes de e-mail/agenda, backup).
+
+Extras: pop-up de alertas ao entrar, botão **Modo escuro/claro**, Excel com uma aba por empresa,
+login opcional com `APP_PASSWORD`.
 
 ## Estrutura do Projeto
 
