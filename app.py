@@ -49,7 +49,22 @@ CORES_FAROL = {"Vermelho": "#fde2e1", "Amarelo": "#fff4cc", "Verde": "#dff5e3"} 
 CORES_FAROL_ESCURO = {"Vermelho": "#5a2321", "Amarelo": "#574614", "Verde": "#1f4a2c"}
 EMOJI_FAROL = {"Vermelho": "🔴", "Amarelo": "🟡", "Verde": "🟢"}
 
-st.set_page_config(page_title="Controle de Férias | RH", page_icon="📅", layout="wide")
+PASTA_ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+_ICONE = os.path.join(PASTA_ASSETS, "icone.png")
+st.set_page_config(page_title="Controle de Férias | Grupo Studio+",
+                   page_icon=_ICONE if os.path.exists(_ICONE) else "📅", layout="wide")
+
+
+def logo_html(largura: int = 170) -> str:
+    """Logo Grupo Studio+ em SVG (cor acompanha o tema claro/escuro via currentColor)."""
+    try:
+        with open(os.path.join(PASTA_ASSETS, "logo_grupo_studio.svg"), encoding="utf-8") as fh:
+            svg = fh.read()
+    except OSError:
+        return "<b>Grupo Studio+</b>"
+    svg = svg.replace("<svg ", f'<svg width="{largura}" style="display:block;height:auto" ', 1)
+    return f"<div class='logo-empresa'>{svg}</div>"
+
 
 def tema_escuro() -> bool:
     try:
@@ -62,6 +77,8 @@ st.markdown(
     """
     <style>
       .block-container {padding-top: 1.6rem; padding-bottom: 2rem;}
+      .logo-empresa {color: inherit; margin: 0 0 .2rem -2px;}
+      .logo-empresa svg {max-width: 100%;}
       /* esconde a barra do topo (Share, estrela, editar, GitHub, ⋮, Deploy) — fica só o app */
       /* (mantém só o botão de reabrir a barra lateral, que mora nessa mesma barra) */
       [data-testid="stToolbar"] button, [data-testid="stToolbar"] a,
@@ -118,7 +135,8 @@ def exigir_login() -> None:
         return
     _, meio, _ = st.columns([1, 1.2, 1])
     with meio:
-        st.markdown("## 📅 Controle de Férias")
+        st.markdown(logo_html(220), unsafe_allow_html=True)
+        st.markdown("#### Controle de Férias")
         st.caption("Acesso restrito ao RH")
         with st.form("login"):
             senha = st.text_input("Senha", type="password")
@@ -297,7 +315,8 @@ def selo(ok: bool, texto_ok: str, texto_nok: str, aviso: bool = False) -> str:
 _preparar_banco()
 
 with st.sidebar:
-    st.markdown("### 📅 Controle de Férias")
+    st.markdown(logo_html(170), unsafe_allow_html=True)
+    st.markdown("**Controle de Férias**")
     st.caption(f"Hoje: {hoje_br().strftime('%d/%m/%Y')}")
     botao_tema()
     mostrar_inativos = st.toggle("Mostrar desligados", value=False,
