@@ -337,12 +337,6 @@ df_total = montar_dataframe(carregar_funcionarios(mostrar_inativos))
 df_ativos = df_total[df_total["Ativo"]] if not df_total.empty else df_total
 
 
-def salvar_status(func_id: int, status: str) -> None:
-    atualizar_funcionario_manual(func_id, {"status_ferias": status})
-    limpar_cache()
-    st.toast(f"Status salvo: {status}", icon="✅")
-
-
 # ---------------------------------------------------------------- pop-up de alertas
 @st.dialog("🔔 Férias que precisam de atenção", width="large")
 def popup_alertas(pend: pd.DataFrame) -> None:
@@ -422,31 +416,87 @@ aba_inicio, aba_atualizar, aba_func, aba_mais = st.tabs(
 
 
 # ---------------------------------------------------------------- início
+def formulario_funcionario(func: Dict[str, Any], linha: pd.Series, chave: str) -> None:
+    """Formulário de edição (status, observações, datas) + histórico. Usado no Início e na aba Funcionário."""
+    func_id = int(func["id"])
+    venc_txt = linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-"
+    st.markdown(f"**{linha['Farol']}** &nbsp;·&nbsp; Data limite: **{venc_txt}** &nbsp;·&nbsp; "
+                f"{linha['Empresa'].replace('Emp ', 'Empresa ')} &nbsp;·&nbsp; Depto {linha['Depto']}")
+    if not linha["Ativo"]:
+        st.warning("Este funcionário está marcado como desligado.")
+        if st.button("Voltar a ativo", key=f"reativar_{chave}_{func_id}"):
+            reativar_funcionario(func_id)
+            limpar_cache()
+            st.rerun()
+
+    with st.form(f"form_func_{chave}_{func_id}"):
+        status_atual = func.get("status_ferias") if func.get("status_ferias") in STATUS_OPCOES else "Não Programada"
+        novo_status = st.radio("Férias", STATUS_OPCOES, index=STATUS_OPCOES.index(status_atual), horizontal=True,
+                               key=f"status_{chave}_{func_id}")
+        obs = st.text_area("Observações", value=func.get("observacoes") or "", height=80,
+                           placeholder="Ex.: férias marcadas de 05/01 a 03/02", key=f"obs_{chave}_{func_id}")
+        with st.expander("Corrigir datas (só se o relatório veio errado)"):
+            d1, d2 = st.columns(2)
+            novo_venc = d1.date_input("Data limite das férias", value=iso_para_date(func.get("data_vencimento")),
+                                      format="DD/MM/YYYY", key=f"venc_{chave}_{func_id}")
+            nova_adm = d2.date_input("Admissão", value=iso_para_date(func.get("data_admissao")), format="DD/MM/YYYY", key=f"adm_{chave}_{func_id}")
+            d3, d4 = st.columns(2)
+            novo_aq_ini = d3.date_input("Período aquisitivo — início",
+                                        value=iso_para_date(func.get("periodo_aquisitivo_inicio")), format="DD/MM/YYYY", key=f"aqi_{chave}_{func_id}")
+            novo_aq_fim = d4.date_input("Período aquisitivo — fim",
+                                        value=iso_para_date(func.get("periodo_aquisitivo_fim")), format="DD/MM/YYYY", key=f"aqf_{chave}_{func_id}")
+            conf_ok = st.checkbox("Dados conferidos", value=not bool(func.get("conferencia_manual")),
+                                  help=func.get("motivo_conferencia") or None, key=f"conf_{chave}_{func_id}")
+        salvar = st.form_submit_button("💾 Salvar", type="primary", width="stretch")
+
+    if salvar:
+        def _iso(d: Optional[date]) -> Optional[str]:
+            return d.isoformat() if d else None
+        atualizar_funcionario_manual(func_id, {
+            "status_ferias": novo_status,
+            "data_admissao": _iso(nova_adm),
+            "data_vencimento": _iso(novo_venc),
+            "periodo_aquisitivo_inicio": _iso(novo_aq_ini),
+            "periodo_aquisitivo_fim": _iso(novo_aq_fim),
+            "conferencia_manual": 0 if conf_ok else 1,
+            "motivo_conferencia": "" if conf_ok else (func.get("motivo_conferencia") or "Marcado manualmente"),
+            "observacoes": obs.strip(),
+        })
+        limpar_cache()
+        if google_configurado() and _iso(novo_venc) != func.get("data_vencimento"):
+            ok, msg = sincronizar_evento_funcionario({**func, "data_vencimento": _iso(novo_venc),
+                                                      "status_ferias": novo_status})
+            (st.toast if ok else st.warning)(f"Agenda: {msg}")
+        st.toast("Salvo!", icon="✅")
+        st.rerun()
+
+    hist = historico_funcionario(func_id)
+    with st.expander(f"Histórico ({len(hist['alteracoes'])} alteração(ões), {len(hist['alertas'])} alerta(s))"):
+        if hist["alteracoes"]:
+            st.markdown("**Alterações**")
+            st.dataframe(pd.DataFrame([{
+                "Quando": fmt_br(a["alterado_em"], True), "Campo": a["campo"],
+                "De": a["valor_anterior"], "Para": a["valor_novo"], "Origem": a["origem"],
+            } for a in hist["alteracoes"]]), hide_index=True, width="stretch")
+        if hist["alertas"]:
+            st.markdown("**Alertas enviados**")
+            st.dataframe(pd.DataFrame([{
+                "Quando": fmt_br(a["enviado_em"], True), "Alerta": a["detalhes"], "Canal": a["canal"],
+            } for a in hist["alertas"]]), hide_index=True, width="stretch")
+        if not hist["alteracoes"] and not hist["alertas"]:
+            st.caption("Nada registrado ainda.")
+
+
 def cartao_funcionario(linha: pd.Series, chave: str) -> None:
-    """Detalhe + ações de um clique, logo abaixo da tabela."""
+    """Clicou na tabela do Início: abre o funcionário para editar ali mesmo."""
     fid = int(linha["ID"])
     st.session_state["func_selecionado"] = fid
+    func = next((f for f in carregar_funcionarios(mostrar_inativos) if f["id"] == fid), None)
+    if func is None:
+        return
     with st.container(border=True):
-        venc_txt = linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-"
         st.markdown(f"#### {linha['Nome']}")
-        st.markdown(f"**{linha['Farol']}** &nbsp;·&nbsp; Data limite: **{venc_txt}** &nbsp;·&nbsp; "
-                    f"Férias: **{linha['Status']}**")
-        st.caption(f"{linha['Empresa']} · Depto {linha['Depto']} · Matrícula {linha['Matrícula']}")
-        x1, x2, x3 = st.columns(3)
-        if x1.button("📅 Férias programadas", key=f"prog_{chave}", width="stretch",
-                     disabled=linha["Status"] == "Programada"):
-            salvar_status(fid, "Programada")
-            st.rerun()
-        if x2.button("✅ Férias concedidas", key=f"conc_{chave}", type="primary", width="stretch",
-                     disabled=linha["Status"] in ("Concedida", "Concluída")):
-            salvar_status(fid, "Concedida")
-            st.rerun()
-        if x3.button("↩️ Ainda não programadas", key=f"nao_{chave}", width="stretch",
-                     disabled=linha["Status"] == "Não Programada"):
-            salvar_status(fid, "Não Programada")
-            st.rerun()
-        st.caption("Para corrigir datas ou escrever observações, use a aba **👤 Funcionário** "
-                   "(ele já vai estar selecionado lá).")
+        formulario_funcionario(func, linha, f"ini_{chave}")
 
 
 with aba_inicio:
@@ -653,71 +703,7 @@ with aba_func:
         func = next(f for f in carregar_funcionarios(mostrar_inativos) if f["id"] == func_id)
         linha = df_total[df_total["ID"] == func_id].iloc[0]
 
-        venc_txt = linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-"
-        st.markdown(f"**{linha['Farol']}** &nbsp;·&nbsp; Data limite: **{venc_txt}** &nbsp;·&nbsp; "
-                    f"{linha['Empresa'].replace('Emp ', 'Empresa ')} &nbsp;·&nbsp; Depto {linha['Depto']}")
-        if not linha["Ativo"]:
-            st.warning("Este funcionário está marcado como desligado.")
-            if st.button("Voltar a ativo"):
-                reativar_funcionario(func_id)
-                limpar_cache()
-                st.rerun()
-
-        with st.form("form_func"):
-            status_atual = func.get("status_ferias") if func.get("status_ferias") in STATUS_OPCOES else "Não Programada"
-            novo_status = st.radio("Férias", STATUS_OPCOES, index=STATUS_OPCOES.index(status_atual), horizontal=True)
-            obs = st.text_area("Observações", value=func.get("observacoes") or "", height=80,
-                               placeholder="Ex.: férias marcadas de 05/01 a 03/02")
-            with st.expander("Corrigir datas (só se o relatório veio errado)"):
-                d1, d2 = st.columns(2)
-                novo_venc = d1.date_input("Data limite das férias", value=iso_para_date(func.get("data_vencimento")),
-                                          format="DD/MM/YYYY")
-                nova_adm = d2.date_input("Admissão", value=iso_para_date(func.get("data_admissao")), format="DD/MM/YYYY")
-                d3, d4 = st.columns(2)
-                novo_aq_ini = d3.date_input("Período aquisitivo — início",
-                                            value=iso_para_date(func.get("periodo_aquisitivo_inicio")), format="DD/MM/YYYY")
-                novo_aq_fim = d4.date_input("Período aquisitivo — fim",
-                                            value=iso_para_date(func.get("periodo_aquisitivo_fim")), format="DD/MM/YYYY")
-                conf_ok = st.checkbox("Dados conferidos", value=not bool(func.get("conferencia_manual")),
-                                      help=func.get("motivo_conferencia") or None)
-            salvar = st.form_submit_button("💾 Salvar", type="primary", width="stretch")
-
-        if salvar:
-            def _iso(d: Optional[date]) -> Optional[str]:
-                return d.isoformat() if d else None
-            atualizar_funcionario_manual(func_id, {
-                "status_ferias": novo_status,
-                "data_admissao": _iso(nova_adm),
-                "data_vencimento": _iso(novo_venc),
-                "periodo_aquisitivo_inicio": _iso(novo_aq_ini),
-                "periodo_aquisitivo_fim": _iso(novo_aq_fim),
-                "conferencia_manual": 0 if conf_ok else 1,
-                "motivo_conferencia": "" if conf_ok else (func.get("motivo_conferencia") or "Marcado manualmente"),
-                "observacoes": obs.strip(),
-            })
-            limpar_cache()
-            if google_configurado() and _iso(novo_venc) != func.get("data_vencimento"):
-                ok, msg = sincronizar_evento_funcionario({**func, "data_vencimento": _iso(novo_venc),
-                                                          "status_ferias": novo_status})
-                (st.toast if ok else st.warning)(f"Agenda: {msg}")
-            st.toast("Salvo!", icon="✅")
-            st.rerun()
-
-        hist = historico_funcionario(func_id)
-        with st.expander(f"Histórico ({len(hist['alteracoes'])} alteração(ões), {len(hist['alertas'])} alerta(s))"):
-            if hist["alteracoes"]:
-                st.markdown("**Alterações**")
-                st.dataframe(pd.DataFrame([{
-                    "Quando": fmt_br(a["alterado_em"], True), "Campo": a["campo"],
-                    "De": a["valor_anterior"], "Para": a["valor_novo"], "Origem": a["origem"],
-                } for a in hist["alteracoes"]]), hide_index=True, width="stretch")
-            if hist["alertas"]:
-                st.markdown("**Alertas enviados**")
-                st.dataframe(pd.DataFrame([{
-                    "Quando": fmt_br(a["enviado_em"], True), "Alerta": a["detalhes"], "Canal": a["canal"],
-                } for a in hist["alertas"]]), hide_index=True, width="stretch")
-            if not hist["alteracoes"] and not hist["alertas"]:
-                st.caption("Nada registrado ainda.")
+        formulario_funcionario(func, linha, "aba")
 
 # ---------------------------------------------------------------- mais
 with aba_mais:
