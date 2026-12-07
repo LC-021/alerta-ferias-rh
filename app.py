@@ -567,6 +567,42 @@ with aba_func:
     if df_total.empty:
         st.info("Atualize os dados primeiro.")
     else:
+        # ---- listas por situação das férias (só ativos)
+        ativos = df_total[df_total["Ativo"]]
+        grupos = {
+            "falta": ("⏳ Falta agendar", ativos[ativos["Status"] == "Não Programada"]),
+            "agendadas": ("📅 Agendadas", ativos[ativos["Status"] == "Programada"]),
+            "concedidas": ("✅ Concedidas", ativos[ativos["Status"].isin(["Concedida", "Concluída"])]),
+        }
+        abas_lista = st.tabs([f"{rot} ({len(g)})" for rot, g in grupos.values()])
+        cols_lista = ["Farol", "Nome", "Empresa", "Vencimento", "Observações", "Cor"]
+        cfg_lista = {**COLUNAS_TABELA, "Cor": None,
+                     "Farol": st.column_config.TextColumn("Situação", width="medium"),
+                     "Vencimento": st.column_config.DateColumn("Data limite", format="DD/MM/YYYY"),
+                     "Empresa": st.column_config.TextColumn("Empresa", width="medium")}
+        for aba_l, (chave_l, (rot_l, g_l)) in zip(abas_lista, grupos.items()):
+            with aba_l:
+                if g_l.empty:
+                    st.caption("Ninguém aqui.")
+                    continue
+                g_l = g_l.sort_values("Dias", na_position="last").reset_index(drop=True)
+                g_mostrar = g_l[cols_lista].copy()
+                g_mostrar["Empresa"] = g_mostrar["Empresa"].str.replace("Emp ", "", regex=False)
+                ev_l = st.dataframe(
+                    colorir_linhas(g_mostrar), column_config=cfg_lista, hide_index=True, width="stretch",
+                    height=min(35 * (len(g_l) + 1) + 3, 280),
+                    on_select="rerun", selection_mode="single-row", key=f"lista_{chave_l}",
+                )
+                if ev_l.selection.rows:
+                    escolhido = int(g_l.iloc[ev_l.selection.rows[0]]["ID"])
+                    marca = (chave_l, escolhido)
+                    if st.session_state.get("ultima_sel_lista") != marca:
+                        st.session_state["ultima_sel_lista"] = marca
+                        st.session_state["func_selecionado"] = escolhido
+                        st.rerun()
+        st.caption("Clique num nome para abrir logo abaixo.")
+        st.divider()
+
         ids = df_total.sort_values("Nome")["ID"].tolist()
         rotulos = {int(r.ID): f"{r.Nome} — {r.Empresa} (mat. {r.Matrícula})" for r in df_total.itertuples()}
         padrao = st.session_state.get("func_selecionado")
