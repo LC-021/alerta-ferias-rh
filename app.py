@@ -76,6 +76,11 @@ st.markdown(
     <style>
       .block-container {padding-top: 1.6rem; padding-bottom: 2rem;}
       .logo-empresa {color: inherit; margin: 0 0 .2rem -2px;}
+      [data-testid="stHeaderActionElements"], .stMarkdown h1 a, .stMarkdown h2 a, .stMarkdown h3 a {display: none !important;}
+      .st-key-lembretes {border-left: 6px solid #d93025 !important; background: rgba(217,48,37,.06);}
+      .lista-lembrete {margin: .2rem 0 0 1.1rem; padding: 0;} .lista-lembrete li {margin: .15rem 0;}
+      .lemb-titulo {font-weight: 700; margin-top: .2rem;}
+      .lemb-titulo.verm {color: #d93025;} .lemb-titulo.amar {color: #c28a00;}
       .logo-empresa svg {max-width: 100%;}
       /* esconde a barra do topo (Share, estrela, editar, GitHub, ⋮, Deploy) — fica só o app */
       /* (mantém só o botão de reabrir a barra lateral, que mora nessa mesma barra) */
@@ -453,12 +458,49 @@ with aba_ferias:
             "agendadas": base[base["Status"] == "Programada"],
             "feitas": base[base["Status"].isin(FEITO)],
         }
-        urg = grupos["falta"][grupos["falta"]["Dias"].notna() & (grupos["falta"]["Dias"] <= 30)]
-        if len(urg):
-            st.error(f"**{len(urg)}** pessoa(s) precisam agendar férias **agora** (vencidas ou vencendo em até 30 dias).",
-                     icon="⚠️")
+        # ---- LEMBRETES: quem está vencido ou vence em até 30 dias (e ainda não tirou férias)
+        pend = base[~base["Status"].isin(FEITO) & base["Dias"].notna()]
+        vencidas_l = pend[pend["Dias"] < 0].sort_values("Dias")
+        proximas_l = pend[(pend["Dias"] >= 0) & (pend["Dias"] <= 30)].sort_values("Dias")
+        if len(vencidas_l) or len(proximas_l):
+            with st.container(border=True, key="lembretes"):
+                t1, t2 = st.columns([5, 1.3], vertical_alignment="center")
+                t1.markdown(f"### 🔔 Lembretes  \n<span class='subtle'>{len(vencidas_l)} com férias vencidas · "
+                            f"{len(proximas_l)} vencendo nos próximos 30 dias</span>", unsafe_allow_html=True)
+                if t2.button("Ver tudo", key="abrir_popup", width="stretch"):
+                    popup_alertas(pd.concat([vencidas_l, proximas_l]))
+
+                def _itens(df_l: pd.DataFrame, limite: int = 8) -> str:
+                    linhas = []
+                    for _, x in df_l.head(limite).iterrows():
+                        d = int(x["Dias"])
+                        quando = (f"venceu há {abs(d)} dia{'s' if abs(d) != 1 else ''}" if d < 0
+                                  else "vence hoje" if d == 0 else "vence amanhã" if d == 1 else f"vence em {d} dias")
+                        sit = " · <i>agendada</i>" if x["Status"] == "Programada" else ""
+                        linhas.append(f"<li><b>{x['Nome']}</b> — {quando}"
+                                      f" <span class='subtle'>({x['Empresa'].replace('Emp ', '')}){sit}</span></li>")
+                    resto = len(df_l) - limite
+                    if resto > 0:
+                        linhas.append(f"<li class='subtle'>… e mais {resto}. Clique em <b>Ver tudo</b>.</li>")
+                    return "<ul class='lista-lembrete'>" + "".join(linhas) + "</ul>"
+
+                l1, l2 = st.columns(2)
+                with l1:
+                    st.markdown(f"<div class='lemb-titulo verm'>🔴 Férias vencidas ({len(vencidas_l)})</div>",
+                                unsafe_allow_html=True)
+                    if len(vencidas_l):
+                        st.markdown(_itens(vencidas_l), unsafe_allow_html=True)
+                    else:
+                        st.caption("Ninguém com férias vencidas. 👏")
+                with l2:
+                    st.markdown(f"<div class='lemb-titulo amar'>⏰ Vencem em até 30 dias ({len(proximas_l)})</div>",
+                                unsafe_allow_html=True)
+                    if len(proximas_l):
+                        st.markdown(_itens(proximas_l), unsafe_allow_html=True)
+                    else:
+                        st.caption("Ninguém vencendo nos próximos 30 dias.")
         else:
-            st.success("Nenhuma férias urgente para agendar. 👏", icon="✅")
+            st.success("Sem lembretes: ninguém com férias vencidas ou vencendo nos próximos 30 dias. 👏", icon="✅")
 
         rotulos = {
             "falta": f"⏳ Falta agendar ({len(grupos['falta'])})",
