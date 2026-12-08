@@ -4,15 +4,12 @@ Sistema completo em Python para leitura multipágina de PDFs de férias, banco d
 
 ## Como usar (dia a dia)
 
-1. **📥 Atualizar dados** — todo mês, envie o relatório do Nasajon (PDF) ou uma planilha (.xlsx/.xls/.csv).
-   O sistema lê sozinho; confira os números e clique em **Salvar no sistema**.
-2. **🏠 Início** — veja quem está vencendo (busca, empresa e botões *Urgentes / Atenção / No prazo*).
-   Clique no funcionário para marcar **Férias programadas** ou **Férias concedidas** com um clique.
-3. **👤 Funcionário** — observações, correção de datas e histórico individual.
-4. **⚙️ Mais** — projeção por mês, histórico geral e configurações (testes de e-mail/agenda, backup).
-
-Extras: pop-up de alertas ao entrar, botão **Modo escuro/claro**, Excel com uma aba por empresa,
-login opcional com `APP_PASSWORD`.
+1. **📥 Atualizar dados** — todo mês, envie o relatório do Nasajon (PDF) ou uma planilha e clique em **Salvar**.
+2. **📋 Férias** — a lista já abre em **⏳ Falta agendar**, da mais urgente para a menos urgente.
+   - Marcou as férias da pessoa? Clique em **📅 Agendei** → ela vai para **📅 Agendadas**.
+   - A pessoa tirou as férias? Em Agendadas, clique em **✅ Já tirou** → vai para **✅ Já tiraram**.
+   - **✏️** ao lado do nome: observação (ex.: "férias de 05/01 a 03/02") e correção da data limite.
+3. **⚙️ Mais** — baixar Excel (serve de backup), modo escuro, desligados, vencimentos por mês, histórico e configurações.
 
 ## Estrutura do Projeto
 

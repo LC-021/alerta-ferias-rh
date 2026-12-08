@@ -2,7 +2,6 @@
 import hmac
 import io
 import os
-from datetime import date
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -17,7 +16,6 @@ from database import (  # noqa: E402
     ErroConexaoBanco,
     atualizar_funcionario_manual,
     criar_backup,
-    historico_funcionario,
     init_db,
     listar_funcionarios,
     listar_historico_alertas,
@@ -313,28 +311,16 @@ def selo(ok: bool, texto_ok: str, texto_nok: str, aviso: bool = False) -> str:
 
 # ---------------------------------------------------------------- carga
 _preparar_banco()
-
-with st.sidebar:
-    st.markdown(logo_html(170), unsafe_allow_html=True)
-    st.markdown("**Controle de Férias**")
-    st.caption(f"Hoje: {hoje_br().strftime('%d/%m/%Y')}")
-    botao_tema()
-    mostrar_inativos = st.toggle("Mostrar desligados", value=False,
-                                 help="Mostra também quem saiu da empresa (não recebe alertas).")
-    if st.button("🔄 Recarregar dados", width="stretch"):
-        limpar_cache()
-        st.rerun()
-    if st.session_state.get("autenticado") and st.button("Sair", width="stretch"):
-        st.session_state.clear()
-        st.rerun()
-    st.divider()
-    st.caption("**Como usar**\n\n"
-               "1. Todo mês, em **📥 Atualizar dados**, envie o relatório do Nasajon (PDF) ou a planilha.\n"
-               "2. Em **🏠 Início**, veja quem está vencendo.\n"
-               "3. Clique no funcionário e marque as férias como **Programada** ou **Concedida**.")
-
+mostrar_inativos = bool(st.session_state.get("mostrar_inativos", False))
 df_total = montar_dataframe(carregar_funcionarios(mostrar_inativos))
 df_ativos = df_total[df_total["Ativo"]] if not df_total.empty else df_total
+FEITO = ["Concedida", "Concluída"]
+
+
+def salvar(func_id: int, dados: Dict[str, Any], aviso: str) -> None:
+    atualizar_funcionario_manual(func_id, dados)
+    limpar_cache()
+    st.toast(aviso, icon="✅")
 
 
 # ---------------------------------------------------------------- pop-up de alertas
@@ -365,217 +351,147 @@ def popup_alertas(pend: pd.DataFrame) -> None:
         st.dataframe(dados[colunas], column_config=COLUNAS_TABELA, hide_index=True, width="stretch",
                      height=min(35 * (len(dados) + 1) + 3, 250))
 
-    st.caption("Para tirar alguém desta lista: em 🏠 Início, clique no nome e use o botão *✅ Férias concedidas*.")
-    if st.button("Entendi", type="primary", width="stretch"):
+    st.caption("Para tirar alguém desta lista: na tela 📋 Férias, clique em *📅 Agendei* ao lado do nome.")
+    if st.button("Entendi, vou ver a lista", type="primary", width="stretch"):
         st.rerun()
+
 
 
 # ---------------------------------------------------------------- cabeçalho
-st.markdown("## Controle de Férias")
+c_logo, c_tit = st.columns([1, 5], vertical_alignment="center")
+c_logo.markdown(logo_html(150), unsafe_allow_html=True)
+c_tit.markdown("## Controle de Férias")
+c_tit.caption(f"Hoje é {hoje_br().strftime('%d/%m/%Y')}")
 
 pend_alerta = (
-    df_ativos[~df_ativos["Status"].isin(["Concedida", "Concluída"]) & df_ativos["Dias"].notna() & (df_ativos["Dias"] <= 30)]
+    df_ativos[~df_ativos["Status"].isin(FEITO) & df_ativos["Dias"].notna() & (df_ativos["Dias"] <= 30)]
     if not df_ativos.empty else df_ativos
 )
-if not pend_alerta.empty:
-    vencidas = int((pend_alerta["Dias"] < 0).sum())
-    criticas = len(pend_alerta) - vencidas
-    partes = []
-    if vencidas:
-        partes.append(f"**{vencidas}** com férias **vencidas**")
-    if criticas:
-        partes.append(f"**{criticas}** vencendo nos próximos **30 dias**")
-    b1, b2 = st.columns([5, 1], vertical_alignment="center")
-    b1.error("Atenção: " + " e ".join(partes) + ".", icon="⚠️")
-    abrir = b2.button("🔔 Ver lista", width="stretch")
-    # abre sozinho uma vez por sessão (ao entrar no sistema) e sempre que clicar no botão
-    if abrir or not st.session_state.get("popup_mostrado"):
-        st.session_state["popup_mostrado"] = True
-        popup_alertas(pend_alerta)
+if not pend_alerta.empty and not st.session_state.get("popup_mostrado"):
+    st.session_state["popup_mostrado"] = True
+    popup_alertas(pend_alerta)
 
-if not df_ativos.empty and (df_ativos["Empresa"] == "Sem empresa").any():
-    st.warning("Alguns funcionários estão sem empresa (vieram da versão antiga). "
-               "Envie o relatório de novo em **📥 Atualizar dados** que o sistema corrige sozinho.")
-
-total = len(df_ativos)
-n_verm = int((df_ativos["Cor"] == "Vermelho").sum()) if total else 0
-n_amar = int((df_ativos["Cor"] == "Amarelo").sum()) if total else 0
-n_verd = int((df_ativos["Cor"] == "Verde").sum()) if total else 0
-k1, k2, k3, k4 = st.columns(4)
-with k1.container(key="kpi-red"):
-    st.metric("🔴 Urgente (até 30 dias)", n_verm, help="Vencidas ou vencendo nos próximos 30 dias")
-with k2.container(key="kpi-yel"):
-    st.metric("🟡 Atenção (31 a 90 dias)", n_amar)
-with k3.container(key="kpi-grn"):
-    st.metric("🟢 No prazo", n_verd)
-k4.metric("👥 Funcionários", total)
-
-aba_inicio, aba_atualizar, aba_func, aba_mais = st.tabs(
-    ["🏠 Início", "📥 Atualizar dados", "👤 Funcionário", "⚙️ Mais"]
-)
+aba_ferias, aba_atualizar, aba_mais = st.tabs(["📋 Férias", "📥 Atualizar dados", "⚙️ Mais"])
 
 
-# ---------------------------------------------------------------- início
-def formulario_funcionario(func: Dict[str, Any], linha: pd.Series, chave: str) -> None:
-    """Formulário de edição (status, observações, datas) + histórico. Usado no Início e na aba Funcionário."""
-    func_id = int(func["id"])
-    venc_txt = linha["Vencimento"].strftime("%d/%m/%Y") if pd.notna(linha["Vencimento"]) else "-"
-    st.markdown(f"**{linha['Farol']}** &nbsp;·&nbsp; Data limite: **{venc_txt}** &nbsp;·&nbsp; "
-                f"{linha['Empresa'].replace('Emp ', 'Empresa ')} &nbsp;·&nbsp; Depto {linha['Depto']}")
-    if not linha["Ativo"]:
-        st.warning("Este funcionário está marcado como desligado.")
-        if st.button("Voltar a ativo", key=f"reativar_{chave}_{func_id}"):
-            reativar_funcionario(func_id)
-            limpar_cache()
-            st.rerun()
-
-    with st.form(f"form_func_{chave}_{func_id}"):
-        status_atual = func.get("status_ferias") if func.get("status_ferias") in STATUS_OPCOES else "Não Programada"
-        novo_status = st.radio("Férias", STATUS_OPCOES, index=STATUS_OPCOES.index(status_atual), horizontal=True,
-                               key=f"status_{chave}_{func_id}")
-        obs = st.text_area("Observações", value=func.get("observacoes") or "", height=80,
-                           placeholder="Ex.: férias marcadas de 05/01 a 03/02", key=f"obs_{chave}_{func_id}")
-        with st.expander("Corrigir datas (só se o relatório veio errado)"):
-            d1, d2 = st.columns(2)
-            novo_venc = d1.date_input("Data limite das férias", value=iso_para_date(func.get("data_vencimento")),
-                                      format="DD/MM/YYYY", key=f"venc_{chave}_{func_id}")
-            nova_adm = d2.date_input("Admissão", value=iso_para_date(func.get("data_admissao")), format="DD/MM/YYYY", key=f"adm_{chave}_{func_id}")
-            d3, d4 = st.columns(2)
-            novo_aq_ini = d3.date_input("Período aquisitivo — início",
-                                        value=iso_para_date(func.get("periodo_aquisitivo_inicio")), format="DD/MM/YYYY", key=f"aqi_{chave}_{func_id}")
-            novo_aq_fim = d4.date_input("Período aquisitivo — fim",
-                                        value=iso_para_date(func.get("periodo_aquisitivo_fim")), format="DD/MM/YYYY", key=f"aqf_{chave}_{func_id}")
-            conf_ok = st.checkbox("Dados conferidos", value=not bool(func.get("conferencia_manual")),
-                                  help=func.get("motivo_conferencia") or None, key=f"conf_{chave}_{func_id}")
-        salvar = st.form_submit_button("💾 Salvar", type="primary", width="stretch")
-
-    if salvar:
-        def _iso(d: Optional[date]) -> Optional[str]:
-            return d.isoformat() if d else None
-        atualizar_funcionario_manual(func_id, {
-            "status_ferias": novo_status,
-            "data_admissao": _iso(nova_adm),
-            "data_vencimento": _iso(novo_venc),
-            "periodo_aquisitivo_inicio": _iso(novo_aq_ini),
-            "periodo_aquisitivo_fim": _iso(novo_aq_fim),
-            "conferencia_manual": 0 if conf_ok else 1,
-            "motivo_conferencia": "" if conf_ok else (func.get("motivo_conferencia") or "Marcado manualmente"),
-            "observacoes": obs.strip(),
-        })
-        limpar_cache()
-        if google_configurado() and _iso(novo_venc) != func.get("data_vencimento"):
-            ok, msg = sincronizar_evento_funcionario({**func, "data_vencimento": _iso(novo_venc),
-                                                      "status_ferias": novo_status})
-            (st.toast if ok else st.warning)(f"Agenda: {msg}")
-        st.toast("Salvo!", icon="✅")
-        st.rerun()
-
-    hist = historico_funcionario(func_id)
-    with st.expander(f"Histórico ({len(hist['alteracoes'])} alteração(ões), {len(hist['alertas'])} alerta(s))"):
-        if hist["alteracoes"]:
-            st.markdown("**Alterações**")
-            st.dataframe(pd.DataFrame([{
-                "Quando": fmt_br(a["alterado_em"], True), "Campo": a["campo"],
-                "De": a["valor_anterior"], "Para": a["valor_novo"], "Origem": a["origem"],
-            } for a in hist["alteracoes"]]), hide_index=True, width="stretch")
-        if hist["alertas"]:
-            st.markdown("**Alertas enviados**")
-            st.dataframe(pd.DataFrame([{
-                "Quando": fmt_br(a["enviado_em"], True), "Alerta": a["detalhes"], "Canal": a["canal"],
-            } for a in hist["alertas"]]), hide_index=True, width="stretch")
-        if not hist["alteracoes"] and not hist["alertas"]:
-            st.caption("Nada registrado ainda.")
+# ---------------------------------------------------------------- férias (tela principal)
+def texto_prazo(dias) -> str:
+    if pd.isna(dias):
+        return "sem data limite"
+    d = int(dias)
+    if d < 0:
+        return f"**venceu há {abs(d)} dia{'s' if abs(d) != 1 else ''}**"
+    if d == 0:
+        return "**vence hoje**"
+    if d == 1:
+        return "**vence amanhã**"
+    return f"vence em {d} dias"
 
 
-def cartao_funcionario(linha: pd.Series, chave: str) -> None:
-    """Clicou na tabela do Início: abre o funcionário para editar ali mesmo."""
-    fid = int(linha["ID"])
-    st.session_state["func_selecionado"] = fid
-    func = next((f for f in carregar_funcionarios(mostrar_inativos) if f["id"] == fid), None)
+def editar_detalhes(func_id: int, linha: pd.Series, chave: str) -> None:
+    """Conteúdo do botão ✏️: observação, status e data limite."""
+    func = next((f for f in carregar_funcionarios(mostrar_inativos) if f["id"] == func_id), None)
     if func is None:
         return
+    with st.form(f"det_{chave}_{func_id}", border=False):
+        status_atual = func.get("status_ferias") if func.get("status_ferias") in STATUS_OPCOES else "Não Programada"
+        novo_status = st.selectbox("Situação das férias", STATUS_OPCOES, index=STATUS_OPCOES.index(status_atual),
+                                   key=f"st_{chave}_{func_id}")
+        obs = st.text_area("Observação", value=func.get("observacoes") or "", height=70,
+                           placeholder="Ex.: férias de 05/01 a 03/02", key=f"ob_{chave}_{func_id}")
+        nova_data = st.date_input("Data limite (só mude se o relatório veio errado)",
+                                  value=iso_para_date(func.get("data_vencimento")), format="DD/MM/YYYY",
+                                  key=f"dl_{chave}_{func_id}")
+        if st.form_submit_button("💾 Salvar", type="primary", width="stretch"):
+            dados = {"status_ferias": novo_status, "observacoes": obs.strip()}
+            if nova_data and nova_data.isoformat() != func.get("data_vencimento"):
+                dados["data_vencimento"] = nova_data.isoformat()
+            salvar(func_id, dados, "Salvo!")
+            if google_configurado() and "data_vencimento" in dados:
+                sincronizar_evento_funcionario({**func, **dados})
+            st.rerun()
+    if not linha["Ativo"] and st.button("Voltar a ativo", key=f"rat_{chave}_{func_id}"):
+        reativar_funcionario(func_id)
+        limpar_cache()
+        st.rerun()
+
+
+def linha_funcionario(r: pd.Series, grupo: str) -> None:
+    fid = int(r["ID"])
     with st.container(border=True):
-        st.markdown(f"#### {linha['Nome']}")
-        formulario_funcionario(func, linha, f"ini_{chave}")
+        c_info, c_acao, c_edit = st.columns([6, 2.2, 0.8], vertical_alignment="center")
+        emoji = EMOJI_FAROL.get(r["Cor"], "⚪") if grupo != "feitas" else "✅"
+        venc = r["Vencimento"].strftime("%d/%m/%Y") if pd.notna(r["Vencimento"]) else "-"
+        c_info.markdown(f"{emoji} **{r['Nome']}**  \n"
+                        f"<span class='subtle'>{r['Empresa'].replace('Emp ', '')} · data limite {venc} · "
+                        f"</span>{texto_prazo(r['Dias']) if grupo != 'feitas' else '<span class=subtle>férias tiradas</span>'}"
+                        + (f"  \n<span class='subtle'>📝 {r['Observações']}</span>" if r["Observações"] else ""),
+                        unsafe_allow_html=True)
+        if grupo == "falta":
+            if c_acao.button("📅 Agendei", key=f"ag_{fid}", width="stretch", type="primary"):
+                salvar(fid, {"status_ferias": "Programada"}, f"{r['Nome']}: férias agendadas")
+                st.rerun()
+        elif grupo == "agendadas":
+            if c_acao.button("✅ Já tirou", key=f"ok_{fid}", width="stretch", type="primary"):
+                salvar(fid, {"status_ferias": "Concedida"}, f"{r['Nome']}: férias concedidas")
+                st.rerun()
+        else:
+            if c_acao.button("↩️ Desfazer", key=f"dz_{fid}", width="stretch"):
+                salvar(fid, {"status_ferias": "Programada"}, f"{r['Nome']}: voltou para agendadas")
+                st.rerun()
+        with c_edit.popover("✏️", help="Observação e detalhes"):
+            editar_detalhes(fid, r, grupo)
 
 
-with aba_inicio:
+with aba_ferias:
     if df_total.empty:
         st.info("Ainda não tem ninguém cadastrado. Vá em **📥 Atualizar dados** e envie o relatório do Nasajon.")
     else:
-        f1, f2, f3 = st.columns([1.6, 1.6, 2.2], vertical_alignment="bottom")
-        busca = f1.text_input("🔎 Buscar", placeholder="Nome ou matrícula")
-        empresas = ordenar_empresas(df_total)
-        filtro_emp = f2.selectbox("🏢 Empresa", ["Todas"] + empresas)
-        mostrar = f3.segmented_control(
-            "Mostrar", ["Todos", "🔴 Urgentes", "🟡 Atenção", "🟢 No prazo"], default="Todos",
-        ) or "Todos"
+        base = df_total if mostrar_inativos else df_ativos
+        grupos = {
+            "falta": base[base["Status"] == "Não Programada"],
+            "agendadas": base[base["Status"] == "Programada"],
+            "feitas": base[base["Status"].isin(FEITO)],
+        }
+        urg = grupos["falta"][grupos["falta"]["Dias"].notna() & (grupos["falta"]["Dias"] <= 30)]
+        if len(urg):
+            st.error(f"**{len(urg)}** pessoa(s) precisam agendar férias **agora** (vencidas ou vencendo em até 30 dias).",
+                     icon="⚠️")
+        else:
+            st.success("Nenhuma férias urgente para agendar. 👏", icon="✅")
 
-        with st.expander("Mais filtros"):
-            g1, g2, g3 = st.columns(3)
-            filtro_status = g1.multiselect("Status das férias", STATUS_OPCOES, placeholder="Todos")
-            janela = g2.selectbox("Vencendo em até", ["Qualquer prazo", "30 dias", "60 dias", "90 dias", "180 dias", "1 ano"])
-            so_conferir = g3.checkbox("Só quem precisa conferir", help="Linhas que o leitor não conseguiu ler 100%.")
+        rotulos = {
+            "falta": f"⏳ Falta agendar ({len(grupos['falta'])})",
+            "agendadas": f"📅 Agendadas ({len(grupos['agendadas'])})",
+            "feitas": f"✅ Já tiraram ({len(grupos['feitas'])})",
+        }
+        escolha = st.segmented_control("Mostrar", list(rotulos), default="falta", format_func=lambda k: rotulos[k],
+                                       label_visibility="collapsed", key="grupo_lista") or "falta"
 
-        v = df_total
+        f1, f2 = st.columns([3, 2])
+        busca = f1.text_input("Buscar", placeholder="🔎 Buscar por nome ou matrícula", label_visibility="collapsed")
+        empresas = ["Todas as empresas"] + sorted(base["Empresa"].unique().tolist())
+        emp = f2.selectbox("Empresa", empresas, label_visibility="collapsed")
+
+        lista = grupos[escolha]
         if busca.strip():
             b = busca.strip()
-            v = v[v["Nome"].str.contains(b, case=False, na=False) | v["Matrícula"].str.contains(b, case=False, na=False)]
-        if filtro_emp != "Todas":
-            v = v[v["Empresa"] == filtro_emp]
-        cor_sel = {"🔴 Urgentes": "Vermelho", "🟡 Atenção": "Amarelo", "🟢 No prazo": "Verde"}.get(mostrar)
-        if cor_sel:
-            v = v[v["Cor"] == cor_sel]
-        if filtro_status:
-            v = v[v["Status"].isin(filtro_status)]
-        if so_conferir:
-            v = v[v["Conferir"]]
-        if janela != "Qualquer prazo":
-            limite = {"30 dias": 30, "60 dias": 60, "90 dias": 90, "180 dias": 180, "1 ano": 365}[janela]
-            v = v[v["Dias"].notna() & (v["Dias"] <= limite)]
-        df_view = v
+            lista = lista[lista["Nome"].str.contains(b, case=False, na=False)
+                          | lista["Matrícula"].str.contains(b, case=False, na=False)]
+        if emp != "Todas as empresas":
+            lista = lista[lista["Empresa"] == emp]
+        lista = lista.sort_values("Dias", na_position="last")
 
-        c1, c2, c3 = st.columns([3, 1.3, 1], vertical_alignment="center")
-        c1.caption(f"{len(df_view)} funcionário(s) · clique em um nome para ver as opções")
-        agrupar = c2.toggle("Separar por empresa", value=filtro_emp == "Todas")
-        c3.download_button(
-            "📥 Baixar Excel", data=gerar_excel(df_view, por_empresa=agrupar),
-            file_name=f"controle_ferias_{hoje_br().strftime('%Y%m%d')}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            width="stretch", disabled=df_view.empty,
-        )
-
-        colunas = ["Farol", "Nome", "Matrícula", "Depto", "Vencimento", "Status", "Admissão", "Observações", "Empresa", "Cor"]
-        cfg = {**COLUNAS_TABELA, "Cor": None, "Farol": st.column_config.TextColumn("Situação", width="medium"),
-               "Vencimento": st.column_config.DateColumn("Data limite", format="DD/MM/YYYY")}
-
-        if df_view.empty:
-            st.info("Ninguém encontrado com esses filtros.")
-        elif not agrupar:
-            ev = st.dataframe(
-                colorir_linhas(df_view[colunas]), column_config=cfg, hide_index=True, width="stretch",
-                height=min(35 * (len(df_view) + 1) + 3, 620),
-                on_select="rerun", selection_mode="single-row", key="tabela_inicio",
-            )
-            if ev.selection.rows:
-                cartao_funcionario(df_view.iloc[ev.selection.rows[0]], "unica")
+        if lista.empty:
+            st.caption("Ninguém aqui.")
         else:
-            cfg_emp = {**cfg, "Empresa": None}
-            varias = df_view["Empresa"].nunique() > 1
-            for emp in ordenar_empresas(df_view):
-                g = df_view[df_view["Empresa"] == emp].reset_index(drop=True)
-                vm = int((g["Cor"] == "Vermelho").sum())
-                am = int((g["Cor"] == "Amarelo").sum())
-                vd = int((g["Cor"] == "Verde").sum())
-                selos = " · ".join(x for x in [f"🔴 {vm}" if vm else "", f"🟡 {am}" if am else "", f"🟢 {vd}" if vd else ""] if x)
-                with st.expander(f"**{emp}** — {len(g)} pessoa(s)  ·  {selos}", expanded=(vm > 0) or not varias):
-                    ev = st.dataframe(
-                        colorir_linhas(g[colunas]), column_config=cfg_emp, hide_index=True, width="stretch",
-                        height=min(35 * (len(g) + 1) + 3, 520),
-                        on_select="rerun", selection_mode="single-row", key=f"tabela_emp_{emp}",
-                    )
-                    if ev.selection.rows:
-                        cartao_funcionario(g.iloc[ev.selection.rows[0]], emp)
+            limite = st.session_state.get(f"qtd_{escolha}", 20)
+            for _, r in lista.head(limite).iterrows():
+                linha_funcionario(r, escolha)
+            if len(lista) > limite:
+                if st.button(f"Mostrar mais ({len(lista) - limite} restantes)", width="stretch"):
+                    st.session_state[f"qtd_{escolha}"] = limite + 20
+                    st.rerun()
 
 # ---------------------------------------------------------------- atualizar dados
 with aba_atualizar:
@@ -653,61 +569,23 @@ with aba_atualizar:
                 "Lidos": l["total_lidos"], "Novos": l["novos"], "Atualizados": l["atualizados"],
             } for l in logs]), hide_index=True, width="stretch")
 
-# ---------------------------------------------------------------- funcionário
-with aba_func:
-    if df_total.empty:
-        st.info("Atualize os dados primeiro.")
-    else:
-        # ---- listas por situação das férias (só ativos)
-        ativos = df_total[df_total["Ativo"]]
-        grupos = {
-            "falta": ("⏳ Falta agendar", ativos[ativos["Status"] == "Não Programada"]),
-            "agendadas": ("📅 Agendadas", ativos[ativos["Status"] == "Programada"]),
-            "concedidas": ("✅ Concedidas", ativos[ativos["Status"].isin(["Concedida", "Concluída"])]),
-        }
-        abas_lista = st.tabs([f"{rot} ({len(g)})" for rot, g in grupos.values()])
-        cols_lista = ["Farol", "Nome", "Empresa", "Vencimento", "Observações", "Cor"]
-        cfg_lista = {**COLUNAS_TABELA, "Cor": None,
-                     "Farol": st.column_config.TextColumn("Situação", width="medium"),
-                     "Vencimento": st.column_config.DateColumn("Data limite", format="DD/MM/YYYY"),
-                     "Empresa": st.column_config.TextColumn("Empresa", width="medium")}
-        for aba_l, (chave_l, (rot_l, g_l)) in zip(abas_lista, grupos.items()):
-            with aba_l:
-                if g_l.empty:
-                    st.caption("Ninguém aqui.")
-                    continue
-                g_l = g_l.sort_values("Dias", na_position="last").reset_index(drop=True)
-                g_mostrar = g_l[cols_lista].copy()
-                g_mostrar["Empresa"] = g_mostrar["Empresa"].str.replace("Emp ", "", regex=False)
-                ev_l = st.dataframe(
-                    colorir_linhas(g_mostrar), column_config=cfg_lista, hide_index=True, width="stretch",
-                    height=min(35 * (len(g_l) + 1) + 3, 280),
-                    on_select="rerun", selection_mode="single-row", key=f"lista_{chave_l}",
-                )
-                if ev_l.selection.rows:
-                    escolhido = int(g_l.iloc[ev_l.selection.rows[0]]["ID"])
-                    marca = (chave_l, escolhido)
-                    if st.session_state.get("ultima_sel_lista") != marca:
-                        st.session_state["ultima_sel_lista"] = marca
-                        st.session_state["func_selecionado"] = escolhido
-                        st.rerun()
-        st.caption("Clique num nome para abrir logo abaixo.")
-        st.divider()
-
-        ids = df_total.sort_values("Nome")["ID"].tolist()
-        rotulos = {int(r.ID): f"{r.Nome} — {r.Empresa} (mat. {r.Matrícula})" for r in df_total.itertuples()}
-        padrao = st.session_state.get("func_selecionado")
-        func_id = st.selectbox("Escolha o funcionário (dá pra digitar o nome)", ids,
-                               index=ids.index(padrao) if padrao in ids else 0,
-                               format_func=lambda i: rotulos[int(i)])
-        func = next(f for f in carregar_funcionarios(mostrar_inativos) if f["id"] == func_id)
-        linha = df_total[df_total["ID"] == func_id].iloc[0]
-
-        formulario_funcionario(func, linha, "aba")
 
 # ---------------------------------------------------------------- mais
 with aba_mais:
-    sub_proj, sub_hist, sub_cfg = st.tabs(["📆 Projeção por mês", "📜 Histórico geral", "⚙️ Configurações"])
+    m1, m2, m3 = st.columns(3, vertical_alignment="center")
+    with m1:
+        botao_tema()
+    m2.download_button(
+        "📥 Baixar planilha Excel", data=gerar_excel(df_total, por_empresa=True) if not df_total.empty else b"",
+        file_name=f"controle_ferias_{hoje_br().strftime('%Y%m%d')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        width="stretch", disabled=df_total.empty,
+        help="Uma aba com todos + uma aba por empresa. Guarda também o status e as observações (serve de backup).",
+    )
+    m3.toggle("Mostrar desligados", key="mostrar_inativos",
+              help="Mostra também quem saiu da empresa (não recebe alertas).")
+    st.divider()
+    sub_proj, sub_hist, sub_cfg = st.tabs(["📆 Vencimentos por mês", "📜 Histórico", "⚙️ Configurações"])
 
     with sub_proj:
         base = df_ativos[df_ativos["Vencimento"].notna() & ~df_ativos["Status"].isin(["Concedida", "Concluída"])] \
