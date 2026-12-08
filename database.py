@@ -136,6 +136,22 @@ def get_connection():
     return conn
 
 
+COLUNAS_FERIAS = {"ferias_inicio": "TEXT", "ferias_fim": "TEXT", "ferias_dias": "INTEGER", "abono_dias": "INTEGER"}
+
+
+def _garantir_colunas_ferias(cur) -> None:
+    """Migração: bancos criados antes ganham as colunas do agendamento (período, dias e abono)."""
+    if usando_postgres():
+        for col, tipo in COLUNAS_FERIAS.items():
+            cur.execute(f"ALTER TABLE funcionarios ADD COLUMN IF NOT EXISTS {col} {tipo}")
+        return
+    cur.execute("PRAGMA table_info(funcionarios)")
+    existentes = {r["name"] for r in cur.fetchall()}
+    for col, tipo in COLUNAS_FERIAS.items():
+        if col not in existentes:
+            cur.execute(f"ALTER TABLE funcionarios ADD COLUMN {col} {tipo}")
+
+
 def init_db() -> None:
     conn = get_connection()
     cur = conn.cursor()
@@ -154,6 +170,10 @@ def init_db() -> None:
         data_vencimento TEXT,
         status_ferias TEXT DEFAULT 'Não Programada',
         observacoes TEXT DEFAULT '',
+        ferias_inicio TEXT,
+        ferias_fim TEXT,
+        ferias_dias INTEGER,
+        abono_dias INTEGER DEFAULT 0,
         conferencia_manual INTEGER DEFAULT 0,
         motivo_conferencia TEXT DEFAULT '',
         google_event_id TEXT,
@@ -212,6 +232,8 @@ def init_db() -> None:
         criado_em TEXT NOT NULL
     )
     """)
+
+    _garantir_colunas_ferias(cur)
 
     conn.commit()
     conn.close()
@@ -371,8 +393,8 @@ def upsert_funcionarios_importacao(
                     periodo_aquisitivo_inicio, periodo_aquisitivo_fim,
                     periodo_concessivo_inicio, data_vencimento,
                     conferencia_manual, motivo_conferencia, status_ferias, observacoes,
-                    ativo, criado_em, atualizado_em
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    ferias_inicio, ferias_fim, ferias_dias, abono_dias, ativo, criado_em, atualizado_em
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """, (
                 chave,
                 matricula,
@@ -387,6 +409,10 @@ def upsert_funcionarios_importacao(
                 reg.get("motivo_conferencia", ""),
                 reg.get("status_ferias") or "Não Programada",
                 reg.get("observacoes") or "",
+                reg.get("ferias_inicio"),
+                reg.get("ferias_fim"),
+                reg.get("ferias_dias"),
+                reg.get("abono_dias") or 0,
                 agora,
                 agora,
             ))
@@ -443,7 +469,8 @@ def upsert_funcionarios_importacao(
                 func_id,
             ))
 
-            for campo_extra in ("status_ferias", "observacoes"):
+            for campo_extra in ("status_ferias", "observacoes", "ferias_inicio", "ferias_fim",
+                                "ferias_dias", "abono_dias"):
                 novo_val = reg.get(campo_extra)
                 if novo_val and str(novo_val) != str(existente[campo_extra] or ""):
                     registrar_alteracao(cur, func_id, campo_extra, existente[campo_extra], novo_val, f"Planilha: {arquivo_nome}")
@@ -502,7 +529,7 @@ def listar_funcionarios(apenas_ativos: bool = True) -> List[Dict[str, Any]]:
 
 
 CAMPOS_EDITAVEIS = {
-    "status_ferias", "data_vencimento", "data_admissao", "periodo_aquisitivo_inicio",
+    "status_ferias", "ferias_inicio", "ferias_fim", "ferias_dias", "abono_dias", "data_vencimento", "data_admissao", "periodo_aquisitivo_inicio",
     "periodo_aquisitivo_fim", "conferencia_manual", "motivo_conferencia", "observacoes", "ativo",
 }
 

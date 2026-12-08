@@ -1,5 +1,6 @@
 """Painel Streamlit — Controle e Alerta de Vencimento de Férias."""
 import hmac
+from datetime import timedelta
 import io
 import os
 from typing import Any, Dict, List, Optional
@@ -217,6 +218,10 @@ def montar_dataframe(funcionarios: List[Dict[str, Any]]) -> pd.DataFrame:
             "Conferir": bool(f.get("conferencia_manual")),
             "Motivo conferência": f.get("motivo_conferencia") or "",
             "Observações": f.get("observacoes") or "",
+            "Férias início": iso_para_date(f.get("ferias_inicio")),
+            "Férias fim": iso_para_date(f.get("ferias_fim")),
+            "Dias de férias": f.get("ferias_dias"),
+            "Abono (dias)": int(f.get("abono_dias") or 0),
             "Ativo": bool(f.get("ativo", 1)),
         })
     df = pd.DataFrame(linhas)
@@ -265,7 +270,7 @@ def _escrever_aba(writer, df: pd.DataFrame, nome_aba: str) -> None:
             ws.cell(row=i, column=1).fill = fills[cor]
     for idx, col in enumerate(export.columns, start=1):
         letra = get_column_letter(idx)
-        if col in ("Admissão", "Aquisitivo início", "Aquisitivo fim", "Data limite"):
+        if col in ("Admissão", "Aquisitivo início", "Aquisitivo fim", "Data limite", "Férias início", "Férias fim"):
             for c in ws[letra][1:]:
                 c.number_format = "DD/MM/YYYY"
         largura = max([len(str(col))] + [len(str(v)) for v in export[col].head(300)])
@@ -356,7 +361,7 @@ def popup_alertas(pend: pd.DataFrame) -> None:
         st.dataframe(dados[colunas], column_config=COLUNAS_TABELA, hide_index=True, width="stretch",
                      height=min(35 * (len(dados) + 1) + 3, 250))
 
-    st.caption("Para tirar alguém desta lista: na tela 📋 Férias, clique em *📅 Agendei* ao lado do nome.")
+    st.caption("Para tirar alguém desta lista: na tela 📋 Férias, clique em *📅 Agendar* ao lado do nome e informe as datas.")
     if st.button("Entendi, vou ver a lista", type="primary", width="stretch"):
         st.rerun()
 
@@ -393,28 +398,121 @@ def texto_prazo(dias) -> str:
     return f"vence em {d} dias"
 
 
+def periodo_txt(ini, fim, abono=0) -> str:
+    if ini is None or pd.isna(ini):
+        return ""
+    if fim is None or pd.isna(fim):
+        txt = f"a partir de {ini.strftime('%d/%m/%Y')}"
+    else:
+        dias = (fim - ini).days + 1
+        txt = f"{ini.strftime('%d/%m/%Y')} a {fim.strftime('%d/%m/%Y')} ({dias} dias)"
+    try:
+        ab = int(abono or 0)
+    except (TypeError, ValueError):
+        ab = 0
+    return txt + (f" + {ab} dias de abono" if ab else " · sem abono")
+
+
+def _buscar_func(func_id: int) -> Optional[Dict[str, Any]]:
+    return next((f for f in carregar_funcionarios(mostrar_inativos) if f["id"] == func_id), None)
+
+
+@st.dialog("📅 Agendar férias")
+def dialogo_agendar(func_id: int) -> None:
+    func = _buscar_func(func_id)
+    if func is None:
+        return
+    limite = iso_para_date(func.get("data_vencimento"))
+    st.markdown(f"**{func['nome']}**")
+    if limite:
+        st.caption(f"Data limite para sair de férias (do relatório): **{limite.strftime('%d/%m/%Y')}**")
+
+    abono_atual = int(func.get("abono_dias") or 0)
+    tipo = st.radio("Abono pecuniário (vender dias)", ["Sem abono", "Com abono"], horizontal=True,
+                    index=1 if abono_atual else 0, key=f"ag_tipo_{func_id}",
+                    help="Com abono, a pessoa vende parte das férias (até 1/3, ou seja, até 10 dias) e recebe em dinheiro.")
+    com_abono = tipo == "Com abono"
+
+    c1, c2, c3 = st.columns([1.4, 1, 1])
+    inicio = c1.date_input("Primeiro dia de férias", value=iso_para_date(func.get("ferias_inicio")) or hoje_br(),
+                           format="DD/MM/YYYY", key=f"ag_ini_{func_id}")
+    dias_padrao = int(func.get("ferias_dias") or (20 if com_abono else 30))
+    dias = c2.number_input("Dias de férias", min_value=5, max_value=30, step=1,
+                           value=min(dias_padrao, 20) if com_abono and dias_padrao > 20 else dias_padrao,
+                           key=f"ag_dias_{func_id}_{tipo}")
+    abono = 0
+    if com_abono:
+        abono = c3.number_input("Dias vendidos", min_value=1, max_value=10, step=1,
+                                value=abono_atual or 10, key=f"ag_abono_{func_id}")
+    else:
+        c3.markdown("<div style='padding-top:2rem' class='subtle'>sem venda</div>", unsafe_allow_html=True)
+
+    fim = inicio + timedelta(days=int(dias) - 1)
+    volta = fim + timedelta(days=1)
+    resumo = (f"Férias de **{inicio.strftime('%d/%m/%Y')}** a **{fim.strftime('%d/%m/%Y')}** ({int(dias)} dias)"
+              + (f" + **{int(abono)} dias vendidos** (abono)" if abono else " · sem abono")
+              + f"  \nVolta ao trabalho em **{volta.strftime('%d/%m/%Y')}**")
+    st.info(resumo, icon="🗓️")
+    problemas = []
+    if int(dias) + int(abono) > 30:
+        problemas.append(f"Férias ({int(dias)}) + abono ({int(abono)}) passam de 30 dias.")
+    if limite and inicio > limite:
+        problemas.append(f"O início é **depois da data limite** ({limite.strftime('%d/%m/%Y')}): risco de pagamento em dobro.")
+    if int(dias) < 30 and int(dias) + int(abono) < 30:
+        st.caption(f"Sobram {30 - int(dias) - int(abono)} dia(s) para outro período (lembrando: um período precisa ter "
+                   "no mínimo 14 dias e os outros no mínimo 5).")
+    for pr in problemas:
+        st.warning(pr, icon="⚠️")
+
+    obs = st.text_input("Observação (opcional)", value=func.get("observacoes") or "", key=f"ag_obs_{func_id}")
+    if st.button("💾 Salvar agendamento", type="primary", width="stretch", key=f"ag_salvar_{func_id}",
+                 disabled=int(dias) + int(abono) > 30):
+        salvar(func_id, {"status_ferias": "Programada", "ferias_inicio": inicio.isoformat(),
+                         "ferias_fim": fim.isoformat(), "ferias_dias": int(dias), "abono_dias": int(abono),
+                         "observacoes": obs.strip()},
+               f"{func['nome']}: férias agendadas")
+        st.rerun()
+
+
 def editar_detalhes(func_id: int, linha: pd.Series, chave: str) -> None:
-    """Conteúdo do botão ✏️: observação, status e data limite."""
-    func = next((f for f in carregar_funcionarios(mostrar_inativos) if f["id"] == func_id), None)
+    """Conteúdo do botão ✏️: período das férias, observação e situação."""
+    func = _buscar_func(func_id)
     if func is None:
         return
     with st.form(f"det_{chave}_{func_id}", border=False):
         status_atual = func.get("status_ferias") if func.get("status_ferias") in STATUS_OPCOES else "Não Programada"
         novo_status = st.selectbox("Situação das férias", STATUS_OPCOES, index=STATUS_OPCOES.index(status_atual),
                                    key=f"st_{chave}_{func_id}")
+        p1, p2 = st.columns(2)
+        f_ini = p1.date_input("Férias: início", value=iso_para_date(func.get("ferias_inicio")), format="DD/MM/YYYY",
+                              key=f"fi_{chave}_{func_id}")
+        f_fim = p2.date_input("Férias: último dia", value=iso_para_date(func.get("ferias_fim")), format="DD/MM/YYYY",
+                              key=f"ff_{chave}_{func_id}")
+        ab = st.number_input("Abono: dias vendidos (0 = sem abono)", min_value=0, max_value=10, step=1,
+                             value=int(func.get("abono_dias") or 0), key=f"ab_{chave}_{func_id}")
         obs = st.text_area("Observação", value=func.get("observacoes") or "", height=70,
-                           placeholder="Ex.: férias de 05/01 a 03/02", key=f"ob_{chave}_{func_id}")
-        nova_data = st.date_input("Data limite (só mude se o relatório veio errado)",
-                                  value=iso_para_date(func.get("data_vencimento")), format="DD/MM/YYYY",
-                                  key=f"dl_{chave}_{func_id}")
+                           placeholder="Ex.: vai dividir em 2 períodos", key=f"ob_{chave}_{func_id}")
+        with st.expander("Corrigir a data limite do relatório (raro)"):
+            nova_data = st.date_input("Data limite (como veio do Nasajon)",
+                                      value=iso_para_date(func.get("data_vencimento")), format="DD/MM/YYYY",
+                                      key=f"dl_{chave}_{func_id}")
         if st.form_submit_button("💾 Salvar", type="primary", width="stretch"):
-            dados = {"status_ferias": novo_status, "observacoes": obs.strip()}
-            if nova_data and nova_data.isoformat() != func.get("data_vencimento"):
-                dados["data_vencimento"] = nova_data.isoformat()
-            salvar(func_id, dados, "Salvo!")
-            if google_configurado() and "data_vencimento" in dados:
-                sincronizar_evento_funcionario({**func, **dados})
-            st.rerun()
+            if f_ini and f_fim and f_fim < f_ini:
+                st.error("O último dia não pode ser antes do início.")
+            else:
+                dados = {"status_ferias": novo_status, "observacoes": obs.strip(),
+                         "ferias_inicio": f_ini.isoformat() if f_ini else None,
+                         "ferias_fim": f_fim.isoformat() if f_fim else None,
+                         "ferias_dias": ((f_fim - f_ini).days + 1) if (f_ini and f_fim) else None,
+                         "abono_dias": int(ab)}
+                if f_ini and novo_status == "Não Programada":
+                    dados["status_ferias"] = "Programada"
+                if nova_data and nova_data.isoformat() != func.get("data_vencimento"):
+                    dados["data_vencimento"] = nova_data.isoformat()
+                salvar(func_id, dados, "Salvo!")
+                if google_configurado() and "data_vencimento" in dados:
+                    sincronizar_evento_funcionario({**func, **dados})
+                st.rerun()
     if not linha["Ativo"] and st.button("Voltar a ativo", key=f"rat_{chave}_{func_id}"):
         reativar_funcionario(func_id)
         limpar_cache()
@@ -427,15 +525,24 @@ def linha_funcionario(r: pd.Series, grupo: str) -> None:
         c_info, c_acao, c_edit = st.columns([6, 2.2, 0.8], vertical_alignment="center")
         emoji = EMOJI_FAROL.get(r["Cor"], "⚪") if grupo != "feitas" else "✅"
         venc = r["Vencimento"].strftime("%d/%m/%Y") if pd.notna(r["Vencimento"]) else "-"
-        c_info.markdown(f"{emoji} **{r['Nome']}**  \n"
-                        f"<span class='subtle'>{r['Empresa'].replace('Emp ', '')} · data limite {venc} · "
-                        f"</span>{texto_prazo(r['Dias']) if grupo != 'feitas' else '<span class=subtle>férias tiradas</span>'}"
-                        + (f"  \n<span class='subtle'>📝 {r['Observações']}</span>" if r["Observações"] else ""),
-                        unsafe_allow_html=True)
+        periodo = periodo_txt(r["Férias início"], r["Férias fim"], r["Abono (dias)"])
+        linhas = [f"{emoji} **{r['Nome']}**"]
         if grupo == "falta":
-            if c_acao.button("📅 Agendei", key=f"ag_{fid}", width="stretch", type="primary"):
-                salvar(fid, {"status_ferias": "Programada"}, f"{r['Nome']}: férias agendadas")
-                st.rerun()
+            linhas.append(f"<span class='subtle'>{r['Empresa'].replace('Emp ', '')} · data limite {venc} · </span>"
+                          f"{texto_prazo(r['Dias'])}")
+        elif grupo == "agendadas":
+            linhas.append(f"🗓️ <b>Férias: {periodo or 'datas não informadas'}</b>")
+            linhas.append(f"<span class='subtle'>{r['Empresa'].replace('Emp ', '')} · data limite {venc}</span>")
+        else:
+            linhas.append(f"<span class='subtle'>{r['Empresa'].replace('Emp ', '')}"
+                          + (f" · férias {periodo}" if periodo else " · férias tiradas") + "</span>")
+        if r["Observações"]:
+            linhas.append(f"<span class='subtle'>📝 {r['Observações']}</span>")
+        c_info.markdown("  \n".join(linhas), unsafe_allow_html=True)
+
+        if grupo == "falta":
+            if c_acao.button("📅 Agendar", key=f"ag_{fid}", width="stretch", type="primary"):
+                dialogo_agendar(fid)
         elif grupo == "agendadas":
             if c_acao.button("✅ Já tirou", key=f"ok_{fid}", width="stretch", type="primary"):
                 salvar(fid, {"status_ferias": "Concedida"}, f"{r['Nome']}: férias concedidas")
@@ -444,7 +551,7 @@ def linha_funcionario(r: pd.Series, grupo: str) -> None:
             if c_acao.button("↩️ Desfazer", key=f"dz_{fid}", width="stretch"):
                 salvar(fid, {"status_ferias": "Programada"}, f"{r['Nome']}: voltou para agendadas")
                 st.rerun()
-        with c_edit.popover("✏️", help="Observação e detalhes"):
+        with c_edit.popover("✏️", help="Editar datas das férias e observação"):
             editar_detalhes(fid, r, grupo)
 
 
@@ -476,7 +583,8 @@ with aba_ferias:
                         d = int(x["Dias"])
                         quando = (f"venceu há {abs(d)} dia{'s' if abs(d) != 1 else ''}" if d < 0
                                   else "vence hoje" if d == 0 else "vence amanhã" if d == 1 else f"vence em {d} dias")
-                        sit = " · <i>agendada</i>" if x["Status"] == "Programada" else ""
+                        per = periodo_txt(x["Férias início"], x["Férias fim"], x["Abono (dias)"])
+                        sit = (f" · <i>agendada: {per}</i>" if per else " · <i>agendada</i>") if x["Status"] == "Programada" else ""
                         linhas.append(f"<li><b>{x['Nome']}</b> — {quando}"
                                       f" <span class='subtle'>({x['Empresa'].replace('Emp ', '')}){sit}</span></li>")
                     resto = len(df_l) - limite

@@ -26,6 +26,10 @@ SINONIMOS = {
     "limite": ["data limite", "data limite para ferias", "limite", "limite ferias", "prazo", "prazo limite",
                "data limite ferias"],
     "vencimento": ["vencimento", "data vencimento", "vencimento ferias", "data de vencimento"],
+    "ferias_inicio": ["ferias inicio", "inicio das ferias", "inicio ferias", "ferias de", "saida"],
+    "ferias_fim": ["ferias fim", "fim das ferias", "fim ferias", "ferias ate", "ultimo dia ferias"],
+    "ferias_dias": ["dias de ferias", "dias ferias", "qtd dias ferias"],
+    "abono_dias": ["abono", "abono dias", "dias de abono", "dias vendidos", "abono pecuniario"],
     "status": ["status", "status ferias", "status das ferias", "situacao ferias"],
     "observacoes": ["observacoes", "observacao", "obs"],
 }
@@ -207,6 +211,16 @@ def extrair_ferias_planilha(buffer, nome_arquivo: str) -> Tuple[List[Dict[str, A
                 st_norm = _norm(row.get(mapa["status"]))
                 if st_norm in STATUS_VALIDOS:
                     reg["status_ferias"] = STATUS_VALIDOS[st_norm]
+            for campo in ("ferias_inicio", "ferias_fim"):
+                if campo in mapa:
+                    val = _para_iso(row.get(mapa[campo]))
+                    if val:
+                        reg[campo] = val
+            for campo in ("ferias_dias", "abono_dias"):
+                if campo in mapa:
+                    txt = re.sub(r"\D", "", _texto(row.get(mapa[campo])))
+                    if txt:
+                        reg[campo] = int(txt)
             if "observacoes" in mapa:
                 obs = _texto(row.get(mapa["observacoes"]))
                 if obs:
